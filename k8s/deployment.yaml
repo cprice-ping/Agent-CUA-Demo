@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: skypath-demo
-          image: docker.io/pricecs/skypath-demo:latest
+          image: docker.io/pricecs/skypath-demo:20261021-1250
           ports:
             - containerPort: 3000
           envFrom:
