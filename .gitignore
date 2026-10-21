@@ -1,0 +1,7 @@
+node_modules/
+.env
+*.log
+.DS_Store
+
+# Live secret manifests stay out of git; values are managed with kubectl
+k8s/secret*.yaml

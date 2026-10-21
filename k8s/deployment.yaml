@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: skypath-demo
+  namespace: ping-devops-cprice
+  labels:
+    app: skypath-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: skypath-demo
+  template:
+    metadata:
+      labels:
+        app: skypath-demo
+    spec:
+      containers:
+        - name: skypath-demo
+          image: docker.io/pricecs/skypath-demo:latest
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - secretRef:
+                name: skypath-env
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+      imagePullSecrets: []

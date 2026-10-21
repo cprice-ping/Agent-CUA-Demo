@@ -1,0 +1,20 @@
+{
+  "name": "skypath-airlines-demo",
+  "version": "1.0.0",
+  "description": "Flight booking demo site with PingOne OIDC – CUA Demo",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "validate:flights": "node scripts/validate-flights.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "express-session": "^1.18.0",
+    "openid-client": "^4.9.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

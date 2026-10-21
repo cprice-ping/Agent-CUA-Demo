@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: skypath-demo
+  namespace: ping-devops-cprice
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: HTTP
+    cert-manager.io/cluster-issuer: letsencrypt-ping-cloud
+spec:
+  ingressClassName: nginx-public
+  rules:
+    - host: skypath-demo.pingidentity.cloud
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: skypath-demo
+                port:
+                  number: 80
+  tls:
+    - hosts:
+        - skypath-demo.pingidentity.cloud
+      secretName: skypath-demo-tls

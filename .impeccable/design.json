@@ -1,0 +1,188 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-08-22T00:00:00.000Z",
+  "title": "Design System: SkyPath Airlines",
+  "extensions": {
+    "colorMeta": {
+      "navy": {
+        "role": "primary",
+        "displayName": "Runway Navy",
+        "canonical": "#1B3A6B",
+        "tonalRamp": ["#071226", "#0E2141", "#122850", "#17335F", "#1B3A6B", "#41608D", "#7890B2", "#C0CBD9"]
+      },
+      "navy-dark": {
+        "role": "primary",
+        "displayName": "Deep Runway Navy",
+        "canonical": "#122850",
+        "tonalRamp": ["#050B18", "#09162D", "#0E2141", "#122850", "#25436C", "#5B7092", "#9CAAC0", "#D4DCE6"]
+      },
+      "sky": {
+        "role": "primary",
+        "displayName": "Clear-Sky Blue",
+        "canonical": "#3B82F6",
+        "tonalRamp": ["#071A3C", "#0D3475", "#1755B5", "#2563EB", "#3B82F6", "#75A8F8", "#B8D2FC", "#E0ECFE"]
+      },
+      "sky-light": {
+        "role": "primary",
+        "displayName": "Sky Wash",
+        "canonical": "#EFF6FF",
+        "tonalRamp": ["#0C1E36", "#1C3D67", "#35679A", "#6897C9", "#9FC2E7", "#C5DCF4", "#DDEBFA", "#EFF6FF"]
+      },
+      "green": {
+        "role": "secondary",
+        "displayName": "Secure Green",
+        "canonical": "#16A34A",
+        "tonalRamp": ["#032512", "#075A28", "#0D7D38", "#15803D", "#16A34A", "#5ABF7B", "#A3DEB4", "#D8F3DF"]
+      },
+      "amber": {
+        "role": "secondary",
+        "displayName": "Caution Amber",
+        "canonical": "#B45309",
+        "tonalRamp": ["#2D1402", "#693004", "#934707", "#B45309", "#D97706", "#EBA54D", "#F6CF96", "#FCEBD3"]
+      },
+      "red": {
+        "role": "secondary",
+        "displayName": "Signal Red",
+        "canonical": "#DC2626",
+        "tonalRamp": ["#350404", "#7F0C0C", "#B91C1C", "#DC2626", "#EF4444", "#F57A7A", "#F9B5B5", "#FDE0E0"]
+      },
+      "gray-50": {
+        "role": "neutral",
+        "displayName": "Mist",
+        "canonical": "#F9FAFB",
+        "tonalRamp": ["#111827", "#374151", "#6B7280", "#9CA3AF", "#D1D5DB", "#E5E7EB", "#F3F4F6", "#F9FAFB"]
+      },
+      "gray-200": {
+        "role": "neutral",
+        "displayName": "Divider Gray",
+        "canonical": "#E5E7EB",
+        "tonalRamp": ["#111827", "#374151", "#6B7280", "#9CA3AF", "#D1D5DB", "#E5E7EB", "#F3F4F6", "#FFFFFF"]
+      },
+      "gray-600": {
+        "role": "neutral",
+        "displayName": "Slate Gray",
+        "canonical": "#4B5563",
+        "tonalRamp": ["#111827", "#1F2937", "#374151", "#4B5563", "#6B7280", "#9CA3AF", "#D1D5DB", "#F3F4F6"]
+      },
+      "gray-800": {
+        "role": "neutral",
+        "displayName": "Charcoal",
+        "canonical": "#1F2937",
+        "tonalRamp": ["#030712", "#111827", "#1F2937", "#374151", "#4B5563", "#6B7280", "#9CA3AF", "#E5E7EB"]
+      },
+      "white": {
+        "role": "neutral",
+        "displayName": "Cloud White",
+        "canonical": "#FFFFFF",
+        "tonalRamp": ["#111827", "#374151", "#6B7280", "#9CA3AF", "#D1D5DB", "#E5E7EB", "#F3F4F6", "#FFFFFF"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Hero Display", "purpose": "Landing-page hero headlines only." },
+      "headline": { "displayName": "Confirmation Headline", "purpose": "High-emphasis outcome messages." },
+      "title": { "displayName": "Section Title", "purpose": "Search, results, review, and other section headings." },
+      "body": { "displayName": "System Body", "purpose": "Readable traveler-facing copy and field values." },
+      "label": { "displayName": "Compact Label", "purpose": "Form labels and metadata." }
+    },
+    "shadows": [
+      { "name": "ambient-low", "value": "0 1px 3px rgba(0,0,0,.10), 0 1px 2px rgba(0,0,0,.06)", "purpose": "Resting cards and flight results." },
+      { "name": "raised-medium", "value": "0 4px 12px rgba(0,0,0,.10), 0 2px 4px rgba(0,0,0,.06)", "purpose": "Sticky navigation and hover emphasis." },
+      { "name": "focused-large", "value": "0 10px 25px rgba(0,0,0,.12), 0 4px 8px rgba(0,0,0,.08)", "purpose": "Hero CTA, search panel, and confirmation card." }
+    ],
+    "motion": [
+      { "name": "state-transition", "value": "0.15s ease", "purpose": "Button, border, and card hover transitions." },
+      { "name": "focus-ring", "value": "3px solid #3B82F6 with 2px offset", "purpose": "Keyboard focus visibility." }
+    ],
+    "breakpoints": [
+      { "name": "mobile", "value": "700px", "purpose": "Stack flight cards and expand form fields." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary flight search or next-step action.",
+      "html": "<button class=\"ds-btn-primary\">Search Flights</button>",
+      "css": ".ds-btn-primary { display:inline-flex; align-items:center; justify-content:center; padding:9px 22px; border:2px solid #3B82F6; border-radius:10px; background:#3B82F6; color:#FFFFFF; font:600 0.95rem -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif; cursor:pointer; transition:background .15s,border-color .15s,box-shadow .15s; } .ds-btn-primary:hover { background:#2563EB; border-color:#2563EB; } .ds-btn-primary:focus-visible { outline:3px solid #3B82F6; outline-offset:2px; }"
+    },
+    {
+      "name": "Success Button",
+      "kind": "button",
+      "refersTo": "button-success",
+      "description": "Confirm or approve a booking action.",
+      "html": "<button class=\"ds-btn-success\">Confirm Booking</button>",
+      "css": ".ds-btn-success { display:inline-flex; align-items:center; justify-content:center; padding:9px 22px; border:2px solid #16A34A; border-radius:10px; background:#16A34A; color:#FFFFFF; font:600 0.95rem -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif; cursor:pointer; transition:background .15s,border-color .15s; } .ds-btn-success:hover { background:#15803D; border-color:#15803D; } .ds-btn-success:focus-visible { outline:3px solid #3B82F6; outline-offset:2px; }"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Secondary or back action that should remain visually quiet.",
+      "html": "<button class=\"ds-btn-outline\">Back to Results</button>",
+      "css": ".ds-btn-outline { display:inline-flex; align-items:center; justify-content:center; padding:9px 22px; border:2px solid #E5E7EB; border-radius:10px; background:transparent; color:#4B5563; font:600 0.95rem -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif; cursor:pointer; transition:background .15s,border-color .15s; } .ds-btn-outline:hover { background:#F3F4F6; border-color:#9CA3AF; } .ds-btn-outline:focus-visible { outline:3px solid #3B82F6; outline-offset:2px; }"
+    },
+    {
+      "name": "Flight Search Field",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Labeled route, date, or passenger field in the search panel.",
+      "html": "<label class=\"ds-field\"><span>From</span><select><option>New York (JFK)</option></select></label>",
+      "css": ".ds-field { display:flex; flex-direction:column; gap:6px; color:#4B5563; font:600 .8rem -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif; letter-spacing:.05em; text-transform:uppercase; } .ds-field select { height:46px; padding:0 14px; border:1.5px solid #E5E7EB; border-radius:8px; background:#FFFFFF; color:#1F2937; font:400 .95rem -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif; } .ds-field select:focus { outline:none; border-color:#3B82F6; box-shadow:0 0 0 3px rgba(59,130,246,.15); }"
+    },
+    {
+      "name": "Flight Result Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Scannable itinerary option with route, status, price, and booking action.",
+      "html": "<article class=\"ds-flight-card\"><div><strong>SkyPath Airlines</strong><small>Flight SP482</small></div><div class=\"ds-route\"><strong>08:30</strong><span>────</span><strong>12:10</strong></div><div class=\"ds-price\"><strong>$249</strong><button>Book Now</button></div></article>",
+      "css": ".ds-flight-card { display:flex; align-items:center; gap:24px; padding:20px 24px; border:1.5px solid #E5E7EB; border-radius:10px; background:#FFFFFF; box-shadow:0 1px 3px rgba(0,0,0,.10),0 1px 2px rgba(0,0,0,.06); color:#1F2937; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif; } .ds-flight-card small { display:block; margin-top:3px; color:#9CA3AF; } .ds-route { flex:1; display:flex; justify-content:center; gap:16px; color:#1B3A6B; } .ds-price { text-align:right; } .ds-price strong { display:block; color:#1B3A6B; font-size:1.4rem; } .ds-price button { margin-top:8px; padding:7px 14px; border:0; border-radius:8px; background:#3B82F6; color:#FFFFFF; font-weight:600; }"
+    },
+    {
+      "name": "Status Chip",
+      "kind": "chip",
+      "refersTo": "chip-status",
+      "description": "Compact semantic state label for nonstop and connection details.",
+      "html": "<span class=\"ds-chip\">Nonstop</span>",
+      "css": ".ds-chip { display:inline-block; padding:2px 10px; border-radius:20px; background:#DCFCE7; color:#16A34A; font:700 .73rem -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif; letter-spacing:.02em; }"
+    },
+    {
+      "name": "Sticky Navigation",
+      "kind": "nav",
+      "refersTo": "navigation",
+      "description": "Navy orientation bar with brand lockup and account action.",
+      "html": "<nav class=\"ds-nav\"><a class=\"ds-brand\" href=\"#\"><span>✈</span><strong>SkyPath Airlines</strong></a><button>Sign Out</button></nav>",
+      "css": ".ds-nav { display:flex; align-items:center; justify-content:space-between; height:64px; padding:0 24px; background:#1B3A6B; box-shadow:0 4px 12px rgba(0,0,0,.10),0 2px 4px rgba(0,0,0,.06); color:#FFFFFF; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif; } .ds-brand { display:flex; align-items:center; gap:10px; color:#FFFFFF; text-decoration:none; font-size:1.15rem; } .ds-nav button { padding:7px 18px; border:2px solid rgba(255,255,255,.5); border-radius:10px; background:transparent; color:#FFFFFF; font-weight:600; } .ds-nav button:hover { background:rgba(255,255,255,.1); border-color:rgba(255,255,255,.8); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Clear Skies, Clear Steps",
+    "overview": "SkyPath's current visual system is crisp and reassuring: a cool blue airline identity paired with generous white space, readable system typography, and plainly signposted actions. It feels designed to help a traveler move confidently through a practical task, not to compete with the booking itself. Deep navy establishes trust and orientation; clear-sky blue draws the eye to actions; pale surfaces keep the experience light and legible.\n\nThe system uses layered, lifted surfaces to make grouping obvious. White cards rest on a soft gray canvas with restrained shadows, while borders and tonal backgrounds reinforce structure. Security is communicated through clarity and familiar status colors rather than alarmist decoration. Controls are confident and clear: solid buttons, visible labels, strong focus states, and enough padding for comfortable interaction.",
+    "keyCharacteristics": [
+      "Cool, dependable airline palette with navy as the anchor",
+      "Clear hierarchy and system-native typography",
+      "Lifted white cards over pale gray surfaces",
+      "Practical status colors for secure, warning, and error states",
+      "Action-forward controls with explicit labels"
+    ],
+    "rules": [
+      { "name": "The Signal-Sparingly Rule", "body": "Semantic green, amber, and red communicate state; they do not become decorative accents or competing brand colors.", "section": "colors" },
+      { "name": "The Familiar Stack Rule", "body": "Use the system sans stack throughout; do not introduce a decorative face that would make a practical booking flow feel editorial or ornamental.", "section": "typography" },
+      { "name": "The Lift-With-Purpose Rule", "body": "Elevation clarifies a surface or its state. Do not add shadows to every element or use depth as decoration.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do use navy for orientation and trust, clear-sky blue for actions, and neutral surfaces for breathing room.",
+      "Do keep headings, labels, and prices visually distinct so travelers can scan without re-reading.",
+      "Do use semantic color only when it communicates booking or authorization state.",
+      "Do preserve visible focus treatment and comfortable control heights.",
+      "Do use layered white cards and restrained shadows to clarify grouping."
+    ],
+    "donts": [
+      "Don't introduce a second visual identity or replace the system sans stack with decorative typography.",
+      "Don't use gradients, illustrations, or saturated color as a substitute for hierarchy in authenticated booking screens.",
+      "Don't make security states ambiguous through color alone; pair semantic color with explicit labels or copy.",
+      "Don't turn every surface into a floating card or use heavy shadows that compete with flight information.",
+      "Don't hide the route, date, passenger count, total, or authorization step behind decorative treatment."
+    ]
+  }
+}

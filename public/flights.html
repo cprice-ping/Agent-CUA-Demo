@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SkyPath Airlines – Search Flights</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="flights-page">
+
+  <!-- ── Navigation ─────────────────────────────────────────────────────── -->
+  <nav class="navbar">
+    <a class="navbar-brand" href="/">
+      <span class="logo-plane">✈</span>
+      <span class="logo-name">SkyPath Airlines</span>
+    </a>
+    <div class="navbar-actions">
+      <span class="user-greeting" id="user-greeting">Welcome</span>
+      <a id="myaccount-link" class="btn btn-outline-white" href="#" target="_blank" rel="noopener" hidden>My Account</a>
+      <button type="button" id="prefs-toggle" class="btn btn-outline-white" aria-expanded="false" aria-controls="prefs-panel">Agent Preferences</button>
+      <a href="/logout" class="btn btn-outline-white">Sign Out</a>
+    </div>
+  </nav>
+
+  <!-- ── Booking error banner ───────────────────────────────────────────── -->
+  <div class="error-banner" id="book-error-banner" role="alert" tabindex="-1" hidden>
+    <span id="book-error-message"></span>
+  </div>
+  <p class="sr-only" id="page-status" aria-live="polite" aria-atomic="true"></p>
+  <div class="bootstrap-status" id="bootstrap-status" role="status">
+    <span class="bootstrap-status__dot" aria-hidden="true"></span>
+    <span id="bootstrap-message">Loading your account…</span>
+  </div>
+
+  <!-- ── Session / token inspector ──────────────────────────────────────── -->
+  <div class="container token-panel-wrap">
+    <details class="token-panel" id="token-panel" hidden>
+      <summary>
+        <span class="token-panel__title">Session / tokens</span>
+        <span class="badge badge-green" id="agent-flag-badge" hidden>Agent session</span>
+        <span class="token-panel__hint">Decoded tokens this app received</span>
+      </summary>
+      <div class="token-panel__body">
+        <div class="token-tabs" role="tablist" aria-label="Token sets">
+          <button type="button" class="token-tab" id="tab-signin" role="tab"
+                  aria-selected="true">Sign-in tokens</button>
+          <button type="button" class="token-tab" id="tab-booking" role="tab"
+                  aria-selected="false" hidden>Booking tokens</button>
+        </div>
+
+        <section id="panel-signin" role="tabpanel" aria-labelledby="tab-signin">
+          <div class="token-agent-strip" id="agent-strip-signin"></div>
+          <h4>ID token — header</h4><pre id="signin-id-header"></pre>
+          <h4>ID token — payload claims</h4><pre id="signin-id-payload"></pre>
+          <h4>Access token — payload</h4><pre id="signin-access-payload"></pre>
+          <div class="token-meta" id="signin-meta"></div>
+          <details class="token-raw"><summary>Raw JWTs</summary>
+            <pre id="signin-raw"></pre>
+          </details>
+        </section>
+
+        <section id="panel-booking" role="tabpanel" aria-labelledby="tab-booking" hidden>
+          <div class="token-agent-strip" id="agent-strip-booking"></div>
+          <h4>ID token — payload claims</h4><pre id="booking-id-payload"></pre>
+          <h4>Access token — payload</h4><pre id="booking-access-payload"></pre>
+          <div class="token-meta" id="booking-meta"></div>
+          <details class="token-raw"><summary>Raw JWTs</summary>
+            <pre id="booking-raw"></pre>
+          </details>
+        </section>
+      </div>
+    </details>
+  </div>
+
+  <!-- ── Agent preferences panel ────────────────────────────────────────── -->
+  <!-- ── Agent preferences (right-hand card, MyAccount style) ───────────── -->
+  <aside class="prefs-dock" id="prefs-panel" hidden>
+    <div class="prefs-card">
+      <h2 class="prefs-title">Agent Preferences</h2>
+      <p class="prefs-subtitle">This form allows you to place personal controls over what an Agent is allowed to perform on your account.</p>
+      <hr class="prefs-rule">
+
+      <div class="prefs-agent-strip" id="prefs-agent-strip" hidden>
+        Agent session — saving these preferences requires human approval in PingOne.
+      </div>
+
+      <form id="prefs-form">
+        <div class="prefs-switch-row">
+          <div>
+            <span class="prefs-heading" id="pref-agent-allowed-label">Allow Agents?</span>
+            <p class="prefs-help">When enabled, how we behave when a flight is booked</p>
+          </div>
+          <label class="prefs-switch">
+            <input type="checkbox" id="pref-agent-allowed" role="switch" aria-labelledby="pref-agent-allowed-label">
+            <span class="prefs-slider" aria-hidden="true"></span>
+          </label>
+        </div>
+
+        <div class="prefs-field">
+          <span class="prefs-label">Operating Mode</span>
+          <div id="pref-notify-group" role="radiogroup" aria-label="Operating Mode">
+            <label class="prefs-radio-row">
+              <input type="radio" name="pref-notify" value="CoPilot" checked>
+              <span>Co-Pilot (I confirm before booking)</span>
+            </label>
+            <label class="prefs-radio-row">
+              <input type="radio" name="pref-notify" value="AutoPilot">
+              <span>Auto-Pilot (No confirmation needed)</span>
+            </label>
+            <label class="prefs-radio-row">
+              <input type="radio" name="pref-notify" value="ReadOnly">
+              <span>Read-only (Search allowed, no bookings)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="prefs-range-row">
+          <label class="prefs-range-cell">
+            <span class="prefs-sr-label">Min</span>
+            <input type="number" id="pref-range-min" placeholder="Min" min="0" max="1000" step="1" inputmode="numeric" aria-label="Price range min">
+          </label>
+          <label class="prefs-range-cell">
+            <span class="prefs-sr-label">Max</span>
+            <input type="number" id="pref-range-max" placeholder="Max" min="0" max="1000" step="1" inputmode="numeric" aria-label="Price range max">
+          </label>
+        </div>
+
+        <div class="prefs-field">
+          <span class="prefs-label">Flight Options</span>
+          <div id="pref-options-grid">
+            <label class="prefs-check-row"><input type="checkbox" class="pref-option" value="Direct"><span>Direct \ Non-stop</span></label>
+            <label class="prefs-check-row"><input type="checkbox" class="pref-option" value="Economy"><span>Economy Class</span></label>
+            <label class="prefs-check-row"><input type="checkbox" class="pref-option" value="Business"><span>Business Class</span></label>
+          </div>
+        </div>
+
+        <p class="prefs-status" id="prefs-status" role="status"></p>
+
+        <button type="submit" id="prefs-save-btn" class="btn btn-primary prefs-save-btn">Save Preferences</button>
+        <p class="prefs-note">Saving opens a PingOne approval — the change is written only after you approve it.</p>
+      </form>
+    </div>
+  </aside>
+
+  <main class="flights-main">
+
+    <!-- ── Search Form ─────────────────────────────────────────────────── -->
+    <section class="search-section">
+      <div class="container">
+        <h1 class="section-title">Search flights</h1>
+        <p class="section-note">Choose a route and date to compare generated demo flight options.</p>
+        <form id="search-form" class="search-card" aria-busy="true" inert>
+
+          <div class="form-row">
+
+            <div class="form-group">
+              <label for="from-airport">From</label>
+              <select id="from-airport" name="from" required>
+                <option value="">Select departure city</option>
+                <option value="JFK">New York (JFK)</option>
+                <option value="LAX">Los Angeles (LAX)</option>
+                <option value="ORD">Chicago (ORD)</option>
+                <option value="SFO">San Francisco (SFO)</option>
+                <option value="BOS">Boston (BOS)</option>
+                <option value="MIA">Miami (MIA)</option>
+                <option value="SEA">Seattle (SEA)</option>
+                <option value="DFW">Dallas / Fort Worth (DFW)</option>
+                <option value="DEN">Denver (DEN)</option>
+                <option value="ATL">Atlanta (ATL)</option>
+                <option value="LHR">London Heathrow (LHR)</option>
+                <option value="CDG">Paris CDG (CDG)</option>
+                <option value="CUN">Cancún (CUN)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="to-airport">To</label>
+              <select id="to-airport" name="to" required>
+                <option value="">Select destination city</option>
+                <option value="JFK">New York (JFK)</option>
+                <option value="LAX">Los Angeles (LAX)</option>
+                <option value="ORD">Chicago (ORD)</option>
+                <option value="SFO">San Francisco (SFO)</option>
+                <option value="BOS">Boston (BOS)</option>
+                <option value="MIA">Miami (MIA)</option>
+                <option value="SEA">Seattle (SEA)</option>
+                <option value="DFW">Dallas / Fort Worth (DFW)</option>
+                <option value="DEN">Denver (DEN)</option>
+                <option value="ATL">Atlanta (ATL)</option>
+                <option value="LHR">London Heathrow (LHR)</option>
+                <option value="CDG">Paris CDG (CDG)</option>
+                <option value="CUN">Cancún (CUN)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="travel-date">Departure Date</label>
+              <input type="date" id="travel-date" name="date" required>
+            </div>
+
+            <div class="form-group form-group--narrow">
+              <label for="passengers">Passengers</label>
+              <select id="passengers" name="passengers">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </div>
+
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-lg" id="search-btn">
+              Search Flights
+            </button>
+          </div>
+
+        </form>
+      </div>
+    </section>
+
+    <!-- ── Search Results ──────────────────────────────────────────────── -->
+    <section class="results-section" id="results-section" hidden>
+      <div class="container">
+        <h2 class="section-title" id="results-title">Available flight options</h2>
+        <p class="section-note section-note--light" id="results-note">Generated demo options for your selected route and date.</p>
+        <div id="flight-list" class="flight-list"></div>
+      </div>
+    </section>
+
+    <!-- ── Booking Review ──────────────────────────────────────────────── -->
+    <section class="review-section" id="review-section" hidden>
+      <div class="container">
+        <h2 class="section-title">Review selected flight</h2>
+        <p class="section-note">Review the details below before continuing to secure PingOne booking authorization. Your booking is created only after authorization succeeds.</p>
+        <div class="review-card" id="review-card">
+          <!-- populated by JS -->
+        </div>
+        <div class="review-actions">
+          <button class="btn btn-outline" id="back-btn">← Back to Results</button>
+          <button class="btn btn-success btn-lg" id="confirm-btn">Continue to authorization</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Confirmation ────────────────────────────────────────────────── -->
+    <section class="confirm-section" id="confirm-section" hidden>
+      <div class="container">
+        <div class="confirm-card">
+          <div class="confirm-icon">✅</div>
+          <h2>Booking approved</h2>
+          <p class="confirm-ref">Booking Reference: <strong id="booking-ref"></strong></p>
+          <div class="confirm-details" id="confirm-details"></div>
+          <div class="confirm-actions">
+            <button class="btn btn-primary" id="new-search-btn">Search Another Flight</button>
+            <a href="/logout" class="btn btn-outline">Sign Out</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ── Footer ─────────────────────────────────────────────────────────── -->
+  <footer class="footer">
+    <p>© 2026 SkyPath Airlines &nbsp;·&nbsp; Booking authorization powered by <strong>PingOne</strong></p>
+  </footer>
+
+  <script src="/js/flight-engine.js"></script>
+
+  <script>
+    // ── Flight engine (single source of truth, shared with the server) ────
+    const { AIRPORTS, generateFlights, formatDuration } = window.FlightEngine;
+
+    // ── Render helpers ────────────────────────────────────────────────────
+    function fmtCurrency(n) {
+      return '$' + Number(n).toLocaleString('en-US');
+    }
+
+    function escapeHTML(value) {
+      return String(value ?? '').replace(/[&<>'\"]/g, char => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '\"': '&quot;'
+      }[char]));
+    }
+
+    // ── Token inspector ───────────────────────────────────────────────────
+    // Base64url-safe JWT decode for the token panel.
+    function decodeJWT(jwt) {
+      if (typeof jwt !== 'string' || jwt.split('.').length < 2) return null;
+      const decodePart = (part) => {
+        const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        try {
+          const bytes = Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+          return JSON.parse(new TextDecoder().decode(bytes));
+        } catch { return null; }
+      };
+      const [h, p] = jwt.split('.');
+      return { header: decodePart(h), payload: decodePart(p) };
+    }
+
+    function tokenMetaLine(snapshot) {
+      if (!snapshot) return '';
+      const exp = snapshot.expires_at
+        ? new Date(snapshot.expires_at * 1000).toLocaleString('en-US')
+        : 'n/a';
+      return `token_type: ${snapshot.token_type ?? 'n/a'} · scope: ${snapshot.scope ?? 'n/a'} · expires: ${exp}`;
+    }
+
+    function renderTokenSet(prefix, snapshot, agentInfo) {
+      const strip = document.getElementById(`agent-strip-${prefix}`);
+      if (strip) {
+        strip.classList.toggle('token-agent-strip--agent', Boolean(agentInfo?.isAgent));
+        strip.classList.toggle('token-agent-strip--warn', Boolean(agentInfo?.opaque) && !agentInfo?.isAgent);
+        strip.textContent = agentInfo?.isAgent
+          ? `Agent session — OBO token detected (act: ${JSON.stringify(agentInfo.evidence.find(e => e.claim === 'act')?.value ?? {})})`
+          : agentInfo?.opaque
+            ? 'Human session — access token is opaque, agent status could not be determined from its payload'
+            : 'Human session — no act (on-behalf-of) claim in the access token';
+      }
+      const id = snapshot?.id_token ? decodeJWT(snapshot.id_token) : null;
+      const at = snapshot?.access_token ? decodeJWT(snapshot.access_token) : null;
+      document.getElementById(`${prefix}-id-header`).textContent =
+        id?.header ? JSON.stringify(id.header, null, 2) : 'No ID token received';
+      document.getElementById(`${prefix}-id-payload`).textContent =
+        id?.payload ? JSON.stringify(id.payload, null, 2) : 'No ID token received';
+      document.getElementById(`${prefix}-access-payload`).textContent =
+        at?.payload ? JSON.stringify(at.payload, null, 2)
+        : snapshot?.access_token ? 'Access token is not a decodable JWT (opaque)' : 'No access token received';
+      document.getElementById(`${prefix}-meta`).textContent = tokenMetaLine(snapshot);
+      document.getElementById(`${prefix}-raw`).textContent =
+        [snapshot?.id_token, snapshot?.access_token].filter(Boolean).join('\n\n') || 'None';
+    }
+
+    function initTokenPanel() {
+      const panel = document.getElementById('token-panel');
+      fetch('/api/session')
+        .then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+        .then(data => {
+          if (!data.authenticated) return;
+          renderTokenSet('signin', data.tokens.signIn, data.agent);
+          if (data.tokens.booking) {
+            document.getElementById('tab-booking').hidden = false;
+            renderTokenSet('booking', data.tokens.booking, data.bookingAgent);
+          }
+          if (data.agent?.isAgent) document.getElementById('agent-flag-badge').hidden = false;
+          panel.hidden = false;
+        })
+        .catch(() => { /* panel stays hidden on failure */ });
+    }
+
+    function dayOffsetMark(offset) {
+      if (!offset) return '';
+      const sign = offset > 0 ? '+' : '−';
+      const label = offset > 0 ? `Arrives ${sign}${offset} day` : `Arrives ${sign}${Math.abs(offset)} day`;
+      return ` <span class="fc-day-offset" title="${escapeHTML(label)}" aria-label="${escapeHTML(label)}">${sign}${Math.abs(offset)}</span>`;
+    }
+
+    function renderFlightCard(f) {
+      const stopBadge = f.stops === 0
+        ? '<span class="badge badge-green">Nonstop</span>'
+        : `<span class="badge badge-amber">1 Stop · ${escapeHTML(f.stopLabel)}</span>`;
+
+      return `
+        <div class="flight-card" data-flight-id="${escapeHTML(f.id)}">
+          <div class="fc-airline">
+            <span class="fc-dot" style="background:${f.color}"></span>
+            <div>
+              <div class="fc-airline-name">${escapeHTML(f.airline)}</div>
+              <div class="fc-flight-no">Flight ${escapeHTML(f.flightNumber)}</div>
+            </div>
+          </div>
+          <div class="fc-route">
+            <div class="fc-time">
+              <span class="fc-clock">${f.departure}</span>
+              <span class="fc-airport">${escapeHTML(f.from)}</span>
+            </div>
+            <div class="fc-arrow">
+              <div class="fc-duration">${f.duration}</div>
+              <div class="fc-line"><span></span></div>
+              ${stopBadge}
+            </div>
+            <div class="fc-time fc-time--right">
+              <span class="fc-clock">${f.arrival}${dayOffsetMark(f.arrivalDayOffset)}</span>
+              <span class="fc-airport">${escapeHTML(f.to)}</span>
+            </div>
+          </div>
+          <div class="fc-price-col">
+            <div class="fc-total">${fmtCurrency(f.totalPrice)}</div>
+            <div class="fc-per-person">${fmtCurrency(f.pricePerPerson)} / person</div>
+            <div class="fc-seats">${f.seatsLeft} seat${f.seatsLeft !== 1 ? 's' : ''} left</div>
+            <button class="btn btn-primary book-btn" data-flight-id="${escapeHTML(f.id)}">
+              Select flight
+            </button>
+          </div>
+        </div>`;
+    }
+
+    function renderReviewCard(f, userName) {
+      return `
+        <div class="review-flight-summary">
+          <div class="rfs-row">
+            <span class="rfs-label">Passenger</span>
+            <span class="rfs-value">${escapeHTML(userName)}</span>
+          </div>
+          <div class="rfs-row">
+            <span class="rfs-label">Flight</span>
+            <span class="rfs-value">${escapeHTML(f.airline)} · Flight ${escapeHTML(f.flightNumber)}</span>
+          </div>
+          <div class="rfs-row">
+            <span class="rfs-label">Route</span>
+            <span class="rfs-value">${escapeHTML(f.fromLabel)} → ${escapeHTML(f.toLabel)}</span>
+          </div>
+          <div class="rfs-row">
+            <span class="rfs-label">Date</span>
+            <span class="rfs-value">${new Date(f.date + 'T12:00:00').toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' })}</span>
+          </div>
+          <div class="rfs-row">
+            <span class="rfs-label">Departure</span>
+            <span class="rfs-value">${f.departure}</span>
+          </div>
+          <div class="rfs-row">
+            <span class="rfs-label">Arrival</span>
+            <span class="rfs-value">${f.arrival} local${dayOffsetMark(f.arrivalDayOffset)} (${f.duration})</span>
+          </div>
+          <div class="rfs-row">
+            <span class="rfs-label">Stops</span>
+            <span class="rfs-value">${f.stops === 0 ? 'Nonstop' : `1 Stop · ${escapeHTML(f.stopLabel)}${f.layoverMinutes ? ` · ${formatDuration(f.layoverMinutes)} layover` : ''}`}</span>
+          </div>
+          <div class="rfs-row">
+            <span class="rfs-label">Passengers</span>
+            <span class="rfs-value">${f.passengers}</span>
+          </div>
+          <div class="rfs-row rfs-row--total">
+            <span class="rfs-label">Total Price</span>
+            <span class="rfs-value rfs-price">${fmtCurrency(f.totalPrice)}</span>
+          </div>
+        </div>`;
+    }
+
+    // ── Page state ────────────────────────────────────────────────────────
+    let currentFlights = [];
+    let selectedFlight = null;
+    let currentUser    = null;
+    let appReady       = false;
+
+    function setStatus(message) {
+      const status = document.getElementById('page-status');
+      if (status) status.textContent = message;
+    }
+
+    function show(sectionId, options = {}) {
+      ['results-section', 'review-section', 'confirm-section'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.hidden = id !== sectionId;
+      });
+      const target = document.getElementById(sectionId);
+      const heading = target?.querySelector('.section-title, h2');
+      if (heading) {
+        heading.setAttribute('tabindex', '-1');
+        if (options.focus !== false) heading.focus();
+      }
+      setStatus(options.status || '');
+    }
+
+    // ── Init ──────────────────────────────────────────────────────────────
+    (async () => {
+      // Set today's local date as default and prevent past dates.
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      document.getElementById('travel-date').value = today;
+      document.getElementById('travel-date').min = today;
+      setStatus('Loading your account…');
+
+      // Load user info
+      try {
+        const resp = await fetch('/api/user');
+        if (!resp.ok) { location.href = '/'; return; }
+        const data = await resp.json();
+        if (!data.authenticated) { location.href = '/'; return; }
+        currentUser = data.user;
+        document.getElementById('user-greeting').textContent =
+          `Hello, ${currentUser.given_name || currentUser.name || 'traveler'}`;
+        appReady = true;
+        document.getElementById('bootstrap-status').hidden = true;
+        document.getElementById('search-form').removeAttribute('aria-busy');
+        document.getElementById('search-form').removeAttribute('inert');
+        setStatus('Ready to search generated flight options.');
+        initTokenPanel();
+      } catch {
+        const bootstrap = document.getElementById('bootstrap-status');
+        bootstrap.classList.add('bootstrap-status--error');
+        document.getElementById('bootstrap-message').textContent = 'We couldn’t load your account. Refresh the page to try again.';
+        setStatus('Account loading failed. Refresh the page to try again.');
+      }
+      // Handle return from booking authorization
+      const urlParams   = new URLSearchParams(window.location.search);
+      const bookingRef  = urlParams.get('booking');
+      const bookError   = urlParams.get('book_error');
+
+      if (bookingRef) {
+        try {
+          const bResp = await fetch('/api/booking');
+          const bData = await bResp.json();
+          if (bData.booking) {
+            const { ref, context: f } = bData.booking;
+            document.getElementById('booking-ref').textContent = ref;
+            document.getElementById('confirm-details').innerHTML = `
+              <div class="confirm-flight-info">
+                <span>${escapeHTML(f.airline)} · ${escapeHTML(f.flightNumber)}</span>
+                <span>${f.fromLabel || f.from} → ${f.toLabel || f.to}</span>
+                <span>${new Date(f.date + 'T12:00:00').toLocaleDateString('en-US',
+                  { month:'long', day:'numeric', year:'numeric' })}</span>
+                <span>${f.departure} → ${f.arrival} local${dayOffsetMark(f.arrivalDayOffset)} · ${f.duration}</span>
+                <span>${f.passengers} passenger${f.passengers > 1 ? 's' : ''} · $${f.totalPrice.toLocaleString()}</span>
+              </div>`;
+                  show('confirm-section', { status: 'Booking approved. Your booking reference is ready.' });
+            // clean up URL without reload
+            history.replaceState(null, '', '/flights.html');
+          }
+        } catch (e) {
+          console.error('Failed to load booking details', e);
+        }
+      }
+
+      if (bookError) {
+        const messages = {
+          access_denied: 'Booking authorization was declined. No booking was created. Return to the results and choose another flight.',
+          auth_failed: 'We couldn’t complete booking authorization. No booking was created. Review your flight and try again.',
+        };
+        const text = messages[bookError] || 'Booking authorization could not be completed. No booking was created. Review your flight and try again.';
+        const errorBanner = document.getElementById('book-error-banner');
+        document.getElementById('book-error-message').textContent = text;
+        errorBanner.hidden = false;
+        errorBanner.focus();
+        history.replaceState(null, '', '/flights.html');
+      }
+
+      // ── Agent preferences bootstrap ─────────────────────────────────────
+    })();
+
+    function readPrefsForm() {
+      return {
+        'agent-allowed': document.getElementById('pref-agent-allowed').checked,
+        'booking-options': [...document.querySelectorAll('.pref-option:checked')].map(cb => cb.value),
+        'notify': document.querySelector('input[name="pref-notify"]:checked')?.value ?? 'CoPilot',
+        'range-min': document.getElementById('pref-range-min').value,
+        'range-max': document.getElementById('pref-range-max').value,
+      };
+    }
+
+    function fillPrefsForm(prefs) {
+      document.getElementById('pref-agent-allowed').checked = Boolean(prefs?.['agent-allowed']);
+      // Checkboxes are static markup (MyAccount-style labels); sync checked
+      // state from the stored values.
+      document.querySelectorAll('.pref-option').forEach(cb => {
+        cb.checked = Array.isArray(prefs?.['booking-options']) && prefs['booking-options'].includes(cb.value);
+      });
+      const notify = prefs?.notify ?? 'CoPilot';
+      const radio = document.querySelector(`input[name="pref-notify"][value="${notify}"]`)
+        ?? document.querySelector('input[name="pref-notify"][value="CoPilot"]');
+      radio.checked = true;
+      document.getElementById('pref-range-min').value = prefs?.['range-min'] ?? '0';
+      document.getElementById('pref-range-max').value = prefs?.['range-max'] ?? '1000';
+    }
+
+    function setPrefsStatus(text, isError = false, variant = null) {
+      const el = document.getElementById('prefs-status');
+      el.textContent = text;
+      el.classList.toggle('prefs-status--error', isError);
+      el.classList.toggle('prefs-status--saved', variant === 'saved');
+    }
+
+    async function initPreferences() {
+      const panel = document.getElementById('prefs-panel');
+      const saveBtn = document.getElementById('prefs-save-btn');
+      const strip = document.getElementById('prefs-agent-strip');
+
+      // MyAccount link from server config (never hard-code the domain in markup)
+      try {
+        const s = await fetch('/api/session').then(r => (r.ok ? r.json() : null));
+        if (s?.myAccountUrl) {
+          const link = document.getElementById('myaccount-link');
+          link.href = s.myAccountUrl;
+          link.hidden = false;
+        }
+        if (s?.agent?.isAgent) strip.hidden = false;
+      } catch { /* link stays hidden */ }
+
+      // Current stored preferences
+      try {
+        const resp = await fetch('/api/preferences');
+        if (resp.ok) {
+          const data = await resp.json();
+          fillPrefsForm(data.preferences);
+          setPrefsStatus(data.source === 'pingone'
+            ? 'Loaded from your PingOne profile.'
+            : 'No saved preferences yet — showing defaults.');
+        } else if (resp.status === 403) {
+          setPrefsStatus('Reading preferences needs the p1:read:user scope — it was not granted to this app.', true);
+          saveBtn.disabled = true;
+        } else {
+          fillPrefsForm(null);
+          setPrefsStatus('Preferences could not be loaded — showing defaults.', true);
+        }
+      } catch {
+        fillPrefsForm(null);
+        setPrefsStatus('Preferences could not be loaded — showing defaults.', true);
+      }
+
+      // Panel stays hidden until opened via the navbar button. Data is still
+      // fetched and the form pre-filled so opening is instant.
+
+      // Save → approval transaction (hidden-form POST to PingOne, like booking)
+      document.getElementById('prefs-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const prefs = readPrefsForm();
+        const min = Number(prefs['range-min']), max = Number(prefs['range-max']);
+        if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max > 1000 || min > max) {
+          setPrefsStatus('Price range must be two whole numbers between 0 and 1000, with min ≤ max.', true);
+          return;
+        }
+        saveBtn.disabled = true;
+        saveBtn.setAttribute('aria-busy', 'true');
+        saveBtn.textContent = 'Waiting for approval…';
+        setPrefsStatus('PingOne will ask you to confirm this change.');
+        try {
+          const resp = await fetch('/api/preferences/initiate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ preferences: prefs }),
+          });
+          if (!resp.ok) {
+            const body = await resp.json().catch(() => ({}));
+            throw new Error(body.error || `initiate ${resp.status}`);
+          }
+          const { authUrl, params } = await resp.json();
+          const form = document.createElement('form');
+          form.method = 'POST';
+          form.action = authUrl;
+          Object.entries(params).forEach(([k, v]) => {
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = k;
+            input.value = v;
+            form.appendChild(input);
+          });
+          document.body.appendChild(form);
+          form.submit();
+        } catch (err) {
+          console.error('Preferences approval failed:', err);
+          saveBtn.disabled = false;
+          saveBtn.removeAttribute('aria-busy');
+          saveBtn.textContent = 'Save Preferences';
+          setPrefsStatus('We couldn’t start the approval. Your changes were not saved — try again.', true);
+        }
+      });
+
+      // Return from the approval flow: prefs=saved|denied|failed
+      const urlParams = new URLSearchParams(window.location.search);
+      const prefsResult = urlParams.get('prefs');
+      if (prefsResult) {
+        if (prefsResult === 'saved') {
+          try {
+            const last = await fetch('/api/preferences/last').then(r => (r.ok ? r.json() : null));
+            if (last?.preferences) fillPrefsForm(last.preferences);
+          } catch { /* form keeps its pre-approval state */ }
+          setPrefsStatus('Preferences approved and saved to your PingOne profile.', false, 'saved');
+        } else if (prefsResult === 'denied') {
+          setPrefsStatus('You declined the approval — no preferences were changed.', true);
+        } else {
+          setPrefsStatus('The approval could not be completed — no preferences were changed. Try again.', true);
+        }
+        openPrefsPanel();
+        history.replaceState(null, '', '/flights.html');
+      }
+    }
+    initPreferences().catch(e => console.error('Preferences init failed', e));
+
+    // Panel is hidden until the navbar button opens it
+    function openPrefsPanel() {
+      const panel = document.getElementById('prefs-panel');
+      const toggle = document.getElementById('prefs-toggle');
+      panel.hidden = false;
+      toggle.setAttribute('aria-expanded', 'true');
+      panel.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    }
+
+    function closePrefsPanel() {
+      const panel = document.getElementById('prefs-panel');
+      const toggle = document.getElementById('prefs-toggle');
+      panel.hidden = true;
+      toggle.setAttribute('aria-expanded', 'false');
+    }
+
+    document.getElementById('prefs-toggle').addEventListener('click', () => {
+      const panel = document.getElementById('prefs-panel');
+      if (panel.hidden) {
+        openPrefsPanel();
+      } else {
+        closePrefsPanel();
+      }
+    });
+
+    // Escape closes the panel without leaving the page context
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !document.getElementById('prefs-panel').hidden) {
+        closePrefsPanel();
+      }
+    });
+
+    function scrollToElement(element) {
+      element.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    }
+
+    // ── Search ────────────────────────────────────────────────────────────
+    document.getElementById('search-form').addEventListener('submit', e => {
+      e.preventDefault();
+      if (!appReady) return;
+      const from  = document.getElementById('from-airport').value;
+      const to    = document.getElementById('to-airport').value;
+      const date  = document.getElementById('travel-date').value;
+      const pax   = parseInt(document.getElementById('passengers').value, 10);
+
+      const bookErrorBanner = document.getElementById('book-error-banner');
+      bookErrorBanner.hidden = true;
+
+      const parsedDate = new Date(`${date}T12:00:00`);
+      const todayDate = new Date(`${new Date().toISOString().slice(0, 10)}T12:00:00`);
+      const validAirports = Object.hasOwn(AIRPORTS, from) && Object.hasOwn(AIRPORTS, to);
+      const validPassengers = Number.isInteger(pax) && pax >= 1 && pax <= 4;
+      if (!validAirports || from === to || Number.isNaN(parsedDate.getTime()) || parsedDate < todayDate || !validPassengers) {
+        document.getElementById('book-error-message').textContent =
+          'Choose a departure, a different destination, a current or future date, and 1–4 passengers.';
+        bookErrorBanner.hidden = false;
+        bookErrorBanner.focus();
+        return;
+      }
+
+      // Reset downstream panels
+      document.getElementById('review-section').hidden = true;
+      document.getElementById('confirm-section').hidden = true;
+
+      currentFlights = generateFlights(from, to, date, pax);
+
+      const list = document.getElementById('flight-list');
+      list.innerHTML = currentFlights.map(renderFlightCard).join('');
+
+      const titleDate = new Date(date + 'T12:00:00').toLocaleDateString('en-US',
+        { weekday:'short', month:'short', day:'numeric' });
+      document.getElementById('results-title').textContent =
+        `${currentFlights.length} flight options · ${AIRPORTS[from]} → ${AIRPORTS[to]} · ${titleDate}`;
+
+      if (!currentFlights.length) {
+        document.getElementById('flight-list').textContent = 'No generated options match this search. Try another route or date.';
+      }
+      show('results-section', { status: `${currentFlights.length} flight options are ready.` });
+      scrollToElement(document.getElementById('results-section'));
+    });
+
+    // ── Select flight click (event delegation) ───────────────────────────
+    document.getElementById('flight-list').addEventListener('click', e => {
+      const btn = e.target.closest('.book-btn');
+      if (!btn) return;
+
+      const flightId = btn.dataset.flightId;
+      selectedFlight = currentFlights.find(f => f.id === flightId);
+      if (!selectedFlight) return;
+
+      document.getElementById('review-card').innerHTML =
+        renderReviewCard(selectedFlight, currentUser?.name || 'Traveler');
+
+      show('review-section', { status: 'Flight selected. Review the details before authorization.' });
+      scrollToElement(document.getElementById('review-section'));
+    });
+
+    // ── Back to results ───────────────────────────────────────────────────
+    document.getElementById('back-btn').addEventListener('click', () => {
+      show('results-section', { status: 'Flight options are ready to review.' });
+    });
+
+    // ── Confirm booking – OIDC POST authorize to PingOne ─────────────────
+    document.getElementById('confirm-btn').addEventListener('click', async () => {
+      if (!selectedFlight) return;
+
+      const btn = document.getElementById('confirm-btn');
+      btn.disabled = true;
+      btn.setAttribute('aria-busy', 'true');
+      const originalLabel = btn.textContent;
+      btn.textContent = 'Opening PingOne authorization…';
+      setStatus('Opening PingOne authorization.');
+
+      try {
+        const f = selectedFlight;
+        const bookingContext = {
+          flightId:     f.id,
+          flightNumber: f.flightNumber,
+          airline:      f.airline,
+          from:         f.from,
+          fromLabel:    f.fromLabel,
+          to:           f.to,
+          toLabel:      f.toLabel,
+          departure:    f.departure,
+          arrival:      f.arrival,
+          duration:     f.duration,
+          date:         f.date,
+          stops:        f.stops,
+          passengers:   f.passengers,
+          totalPrice:   f.totalPrice,
+        };
+
+        // Get PKCE + state from server
+        const resp = await fetch('/api/book-initiate', {
+          method:  'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body:    JSON.stringify({ bookingContext }),
+        });
+        if (!resp.ok) throw new Error(`book-initiate ${resp.status}`);
+        const { authUrl, params } = await resp.json();
+
+        // Build a hidden form and POST to PingOne authorize
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = authUrl;
+        Object.entries(params).forEach(([k, v]) => {
+          const input = document.createElement('input');
+          input.type  = 'hidden';
+          input.name  = k;
+          input.value = v;
+          form.appendChild(input);
+        });
+        document.body.appendChild(form);
+        form.submit();
+      } catch (err) {
+        console.error('Booking auth failed:', err);
+        btn.disabled = false;
+        btn.removeAttribute('aria-busy');
+        btn.textContent = originalLabel;
+        setStatus('Authorization could not start. Your flight selection is still available.');
+        const errorBanner = document.getElementById('book-error-banner');
+        document.getElementById('book-error-message').textContent =
+          'We couldn’t start booking authorization. Your flight selection is still available. Please try again.';
+        errorBanner.hidden = false;
+        errorBanner.focus();
+      }
+    });
+
+    // ── New search ────────────────────────────────────────────────────────
+    document.getElementById('new-search-btn').addEventListener('click', () => {
+      selectedFlight = null;
+      currentFlights = [];
+      show('results-section', { status: 'Ready for a new flight search.' });
+      scrollToElement(document.getElementById('search-form'));
+    });
+
+    // ── Token panel tabs ──────────────────────────────────────────────────
+    document.getElementById('tab-signin').addEventListener('click', () => {
+      document.getElementById('panel-signin').hidden = false;
+      document.getElementById('panel-booking').hidden = true;
+      document.getElementById('tab-signin').setAttribute('aria-selected', 'true');
+      document.getElementById('tab-booking').setAttribute('aria-selected', 'false');
+    });
+    document.getElementById('tab-booking').addEventListener('click', () => {
+      document.getElementById('panel-signin').hidden = true;
+      document.getElementById('panel-booking').hidden = false;
+      document.getElementById('tab-signin').setAttribute('aria-selected', 'false');
+      document.getElementById('tab-booking').setAttribute('aria-selected', 'true');
+    });
+  </script>
+</body>
+</html>
