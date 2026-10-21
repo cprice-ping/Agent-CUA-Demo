@@ -1,0 +1,124 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: skypath-flights-mcp
+  namespace: ping-devops-cprice
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: skypath-flights-mcp
+  namespace: ping-devops-cprice
+  labels:
+    app: skypath-flights-mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: skypath-flights-mcp
+  template:
+    metadata:
+      labels:
+        app: skypath-flights-mcp
+    spec:
+      serviceAccountName: skypath-flights-mcp
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: skypath-flights-mcp
+          image: docker.io/pricecs/skypath-flights-mcp:latest
+          ports:
+            - containerPort: 8180
+          env:
+            - name: PORT
+              value: "8180"
+            - name: PUBLIC_URL
+              value: https://flights-mcp.ping-demos.com
+            - name: FLIGHTS_API_URL
+              value: http://skypath-flights-api.ping-devops-cprice.svc.cluster.local
+            - name: APPROVAL_APP_URL
+              value: https://skypath.ping-demos.com
+            - name: CORS_ORIGINS
+              value: https://skypath.ping-demos.com
+            # Issuer/audience/JWKS have public defaults matching the demo env;
+            # secrets carry the worker credential + actor allowlist.
+          envFrom:
+            - secretRef:
+                name: skypath-flights-mcp-env
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8180
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8180
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: skypath-flights-mcp
+  namespace: ping-devops-cprice
+  labels:
+    app: skypath-flights-mcp
+spec:
+  type: ClusterIP
+  selector:
+    app: skypath-flights-mcp
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8180
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: skypath-flights-mcp
+  namespace: ping-devops-cprice
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: HTTP
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    cert-manager.io/cluster-issuer: letsencrypt-ping-cloud
+spec:
+  ingressClassName: nginx-public
+  rules:
+    - host: flights-mcp.ping-demos.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: skypath-flights-mcp
+                port:
+                  number: 80
+  tls:
+    - hosts:
+        - flights-mcp.ping-demos.com
+      secretName: flights-mcp-ping-demos-tls

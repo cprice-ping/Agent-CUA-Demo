@@ -1,0 +1,18 @@
+{
+  "name": "skypath-flights-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SkyPath Flights MCP server — streamable-HTTP MCP front door to the flights-api for the embedded agent. Validates PingOne JWTs (issuer, audience, act.sub allowlist) and enforces the caller's agentPreferences on booking.",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "build": "node --experimental-strip-types src/server.ts 2>/dev/null || true"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "express": "^4.21.2",
+    "jose": "^5.9.6",
+    "zod": "^3.24.1"
+  }
+}
