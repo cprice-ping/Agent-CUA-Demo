@@ -173,31 +173,40 @@ async function checkBookingPolicy(identity, flight, personToken) {
   }
   try {
     const token = await getWorkerToken();
+    const payload = {
+      parameters: {
+        'Request.Token': JSON.stringify(decodeJwt(personToken)),
+        'Request.Booking': JSON.stringify({
+          flightId: flight.id,
+          flightNumber: flight.flightNumber,
+          from: flight.from,
+          to: flight.to,
+          date: flight.date,
+          stops: flight.stops,
+          totalPrice: flight.totalPrice,
+          passengers: flight.passengers,
+        }),
+      },
+      userContext: { user: { id: identity.sub } },
+    };
+    // Policy tuning: log the exact PDP request + response so the AZ policy
+    // author can see the values arriving. The token payload includes the
+    // person's claims — acceptable for the demo while the policy is being
+    // authored; drop to payload-shape-only logging once the policy is final.
+    console.log('[PDP] request:', JSON.stringify(payload, null, 2));
     const res = await fetch(PDP_URL, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        parameters: {
-          'Request.Token': JSON.stringify(decodeJwt(personToken)),
-          'Request.Booking': JSON.stringify({
-            flightId: flight.id,
-            flightNumber: flight.flightNumber,
-            from: flight.from,
-            to: flight.to,
-            date: flight.date,
-            stops: flight.stops,
-            totalPrice: flight.totalPrice,
-            passengers: flight.passengers,
-          }),
-        },
-        userContext: { user: { id: identity.sub } },
-      }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      console.warn('[PDP] response:', res.status, body.slice(0, 500));
       return { allowed: false, reason: `The policy decision point returned ${res.status} — booking is disabled until it recovers (fail-closed).` };
     }
     const decision = await res.json();
+    console.log('[PDP] response:', JSON.stringify(decision, null, 2));
     // PingOne Authorize decision endpoints return { decision: "Permit"|"Deny" } (or in a
     // `result`/`policy` wrapper depending on the policy tree). Normalize both.
     const outcome = (decision.decision ?? decision.result ?? decision.Decision ?? '').toString().toLowerCase();

@@ -44,12 +44,15 @@ AGENT_SERVICE_ACCOUNT = os.environ.get(
 # the PDP live in the flights-mcp secret; the agent's exchange client secret
 # is the one engine-side credential the token exchange needs).
 ENGINE_ENV = {
-    'PINGONE_TOKEN_ENDPOINT': 'https://auth.ping-demos.com/as/token',
-    # The exchange client: which OAuth client authenticates the RFC 8693 call.
-    # Reuse the booking client's credentials unless a dedicated exchange
-    # client is configured (operator decides; two env values either way).
-    'EXCHANGE_CLIENT_ID': os.environ.get('EXCHANGE_CLIENT_ID', ''),
-    'EXCHANGE_CLIENT_SECRET': os.environ.get('EXCHANGE_CLIENT_SECRET', ''),
+    # RFC 8693 goes to the TokenExchange-AS (3rd-party actor support — the
+    # agent presents its Google OIDC identity as the actor; P1 3rd-party
+    # exchange can replace this later).
+    'TOKEN_EXCHANGE_AS_URL': os.environ.get('TOKEN_EXCHANGE_AS_URL', 'https://a2a-token-as.ping-devops.com/as/token'),
+    'ACTOR_TOKEN_AUDIENCE': os.environ.get('ACTOR_TOKEN_AUDIENCE', 'https://a2a-token-as.ping-devops.com/as/token'),
+    'SEND_ACTOR_TOKEN': os.environ.get('SEND_ACTOR_TOKEN', 'true'),
+    # Client registered at the TokenExchange-AS (authenticates the exchange call).
+    'AS_CLIENT_ID': os.environ.get('AS_CLIENT_ID', ''),
+    'AS_CLIENT_SECRET': os.environ.get('AS_CLIENT_SECRET', ''),
     'MCP_URL': 'https://flights-mcp.ping-demos.com/mcp',
     'MCP_AUDIENCE': 'skypath-flights-mcp',
     'MCP_SCOPE': 'skypath:flights skypath:book',
@@ -84,8 +87,8 @@ def main() -> None:
 
     # Never deploy empty env values (Vertex rejects them).
     env = {k: v for k, v in ENGINE_ENV.items() if v}
-    if not env.get('EXCHANGE_CLIENT_ID'):
-        raise SystemExit('EXCHANGE_CLIENT_ID is required (engine env) — export it before deploying.')
+    if not env.get('AS_CLIENT_ID'):
+        raise SystemExit('AS_CLIENT_ID is required (engine env) — export it before deploying.')
 
     create_kwargs = dict(
         requirements=REQUIREMENTS,

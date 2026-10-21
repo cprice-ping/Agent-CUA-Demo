@@ -29,6 +29,10 @@ const {
   EXCHANGE_CLIENT_ID,
   EXCHANGE_CLIENT_SECRET,
   MCP_AUDIENCE = 'skypath-flights-mcp',
+  // Audience of the FIRST-hop token the BFF mints (PingOne, 1st-party). The
+  // agent exchanges it — with its Google OIDC identity as the actor, at the
+  // TokenExchange-AS — for the MCP-facing token (aud=skypath-flights-mcp).
+  AGENT_TOKEN_AUDIENCE = 'skypath-agent',
   MCP_SCOPE = 'skypath:flights skypath:book',
   GOOGLE_APPLICATION_CREDENTIALS_JSON, // GCP SA key (JSON) for the Agent Engine API
 } = process.env;
@@ -101,7 +105,7 @@ async function exchangeForAgentToken(personToken) {
       subject_token: personToken,
       subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
       requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
-      audience: MCP_AUDIENCE,
+      audience: AGENT_TOKEN_AUDIENCE,
       scope: MCP_SCOPE,
     }),
     signal: AbortSignal.timeout(10000),

@@ -45,20 +45,44 @@ logger = logging.getLogger('skypath-agent')
 
 # ─── Configuration (engine env, set in deploy.py) ────────────────────────────
 
+# The SkyPath BFF stores the PERSON access token in session state; this agent
+# performs the MCP-facing exchange itself, so the third-party actor — this
+# engine's Google identity — can attest the delegation at the
+# TokenExchange-AS (PingOne doesn't do 3rd-party exchange yet; the AS can be
+# swapped for P1 when it does).
+#
+#   BFF (already done): person --PingOne RFC 8693--> agent_token (aud=skypath-agent)
+#   Agent, each turn:   agent_token (subject) + Google OIDC (actor)
+#                          --TokenExchange-AS--> mcp_token (aud=skypath-flights-mcp)
+#
+# The AS cryptographically validates both tokens (PingOne JWKS / Google
+# JWKS), asks P1AZ for the delegation decision, and mints
+# sub=person, act.sub=<this engine's Google identity> — the exact value the
+# flights-mcp allowlist (AUTHORIZED_ACTORS) checks.
+
 _TOKEN_ENDPOINT = os.environ.get(
-    'PINGONE_TOKEN_ENDPOINT',
-    'https://auth.ping-demos.com/as/token',
+    'TOKEN_EXCHANGE_AS_URL',
+    'https://a2a-token-as.ping-devops.com/as/token',
 )
-_EXCHANGE_CLIENT_ID = os.environ.get('EXCHANGE_CLIENT_ID', '')
-_EXCHANGE_CLIENT_SECRET = os.environ.get('EXCHANGE_CLIENT_SECRET', '')
+_EXCHANGE_CLIENT_ID = os.environ.get('AS_CLIENT_ID', '')
+_EXCHANGE_CLIENT_SECRET = os.environ.get('AS_CLIENT_SECRET', '')
 _MCP_URL = os.environ.get('MCP_URL', 'https://flights-mcp.ping-demos.com/mcp')
 _MCP_AUDIENCE = os.environ.get('MCP_AUDIENCE', 'skypath-flights-mcp')
 _MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:flights skypath:book')
 _MODEL = os.environ.get('AGENT_MODEL', 'gemini-2.5-flash')
 
+# Actor assertion: the engine's own Google identity. The metadata server
+# issues an OIDC token for the attached service account; its `sub`/`email`
+# is the stable workload identity P1AZ policy can name.
+_ACTOR_TOKEN_AUDIENCE = os.environ.get('ACTOR_TOKEN_AUDIENCE', _TOKEN_ENDPOINT)
+SEND_ACTOR_TOKEN = os.environ.get('SEND_ACTOR_TOKEN', 'true').lower() in ('1', 'true', 'yes')
+
 _SUBJECT_TOKEN_TYPE = os.environ.get(
     'SUBJECT_TOKEN_TYPE', 'urn:ietf:params:oauth:token-type:access_token'
 )
+_ACTOR_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:id_token'
+
+_google_identity_cache: tuple[str, float] | None = None
 
 _mcp_token_cache: dict[str, tuple[str, float]] = {}
 
@@ -70,8 +94,33 @@ def _get_vertex_agent_id() -> Optional[str]:
     )
 
 
+def _fetch_google_identity_token() -> Optional[str]:
+    """OIDC ID token for this engine's service account (metadata server)."""
+    global _google_identity_cache
+    now = time.time()
+    if _google_identity_cache and now < _google_identity_cache[1]:
+        return _google_identity_cache[0]
+    try:
+        resp = http_requests.get(
+            'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity',
+            params={'audience': _ACTOR_TOKEN_AUDIENCE},
+            headers={'Metadata-Flavor': 'Google'},
+            timeout=5,
+        )
+        if not resp.ok:
+            logger.error('google identity token: %s %s', resp.status_code, resp.reason)
+            return None
+        # ID tokens are valid ~1h; refresh at 50 minutes.
+        _google_identity_cache = (resp.text.strip(), now + 3000)
+        logger.info('google identity token: ok')
+        return _google_identity_cache[0]
+    except Exception as exc:  # noqa: BLE001
+        logger.error('google identity token: %s', exc)
+        return None
+
+
 def _exchange_for_mcp_token(agent_token: str) -> str:
-    """RFC 8693: agent_token → fresh mcp_token (aud=skypath-flights-mcp)."""
+    """RFC 8693 at the TokenExchange-AS: agent_token + Google actor → mcp_token."""
     # Skip the exchange when the cached token still has life (keyed by the
     # presented agent token; sweeps keep the cache bounded).
     now = time.time()
@@ -83,7 +132,7 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
         return cached[0]
 
     if not _EXCHANGE_CLIENT_ID or not _EXCHANGE_CLIENT_SECRET:
-        raise RuntimeError('EXCHANGE_CLIENT_ID/SECRET not configured')
+        raise RuntimeError('AS_CLIENT_ID/AS_CLIENT_SECRET not configured')
 
     basic_cred = base64.b64encode(
         f'{_EXCHANGE_CLIENT_ID}:{_EXCHANGE_CLIENT_SECRET}'.encode()
@@ -91,15 +140,20 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
 
     payload: dict[str, str] = {
         'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange',
+        # The BFF's agent_token (PingOne-minted, aud=skypath-agent) is the
+        # subject: it carries the person's identity into the exchange.
         'subject_token': agent_token,
         'subject_token_type': _SUBJECT_TOKEN_TYPE,
         'requested_token_type': 'urn:ietf:params:oauth:token-type:access_token',
         'scope': _MCP_SCOPE,
         'audience': _MCP_AUDIENCE,
     }
-    agent_id = _get_vertex_agent_id()
-    if agent_id:
-        payload['agent_id'] = agent_id
+    if SEND_ACTOR_TOKEN:
+        actor_token = _fetch_google_identity_token()
+        if not actor_token:
+            raise RuntimeError('SEND_ACTOR_TOKEN is set but no Google identity token available')
+        payload['actor_token'] = actor_token
+        payload['actor_token_type'] = _ACTOR_TOKEN_TYPE
 
     resp = http_requests.post(
         _TOKEN_ENDPOINT,
@@ -114,7 +168,7 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
     mcp_token = result['access_token']
     expires_in = int(result.get('expires_in', 3600))
     _mcp_token_cache[agent_token] = (mcp_token, now + expires_in - 30)
-    logger.info('exchange_for_mcp_token: ok')
+    logger.info('exchange_for_mcp_token: ok (aud=%s, actor=%s)', _MCP_AUDIENCE, SEND_ACTOR_TOKEN)
     return mcp_token
 
 
