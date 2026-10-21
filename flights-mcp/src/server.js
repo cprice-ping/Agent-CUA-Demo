@@ -32,7 +32,10 @@ const SKIP_AUTH = process.env.SKIP_AUTH === 'true';
 
 // PingOne issuer/JWKS — the custom domain, environment-dropped
 const ISSUER = process.env.PINGONE_ISSUER ?? 'https://auth.ping-demos.com/as';
-const JWKS_URI = process.env.PINGONE_JWKS_URI ?? `${ISSUER}/.well-known/jwks.json`;
+// PingOne publishes jwks_uri as {issuer}/jwks (no .well-known segment) —
+// confirmed against the custom domain's discovery document. Prefer fetching
+// the discovery document at boot so the JWKS URI can never drift.
+const JWKS_URI = process.env.PINGONE_JWKS_URI ?? `${ISSUER}/jwks`;
 const MCP_AUDIENCE = process.env.MCP_AUDIENCE ?? 'skypath-flights-mcp';
 // PingOne Authorize decision endpoint dedicated to this MCP server (booking PDP)
 const PDP_URL = process.env.PDP_URL ?? '';
@@ -46,7 +49,22 @@ const PINGONE_WORKER_TOKEN_URL = process.env.PINGONE_WORKER_TOKEN_URL ?? `${ISSU
 const PINGONE_WORKER_ID = process.env.PINGONE_WORKER_ID ?? '';
 const PINGONE_WORKER_SECRET = process.env.PINGONE_WORKER_SECRET ?? '';
 
-const jwks = createRemoteJWKSet(new URL(JWKS_URI));
+let jwks = null;
+async function getJwks() {
+  if (jwks) return jwks;
+  // Prefer the discovery document's jwks_uri; fall back to the derived one.
+  let uri = JWKS_URI;
+  try {
+    const disc = await fetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(8000) });
+    if (disc.ok) {
+      const d = await disc.json();
+      if (d.jwks_uri) uri = d.jwks_uri;
+    }
+  } catch { /* derived fallback stands */ }
+  console.log(`jwks: ${uri}`);
+  jwks = createRemoteJWKSet(new URL(uri));
+  return jwks;
+}
 const ALLOWED_ORIGINS = SKIP_AUTH ? ['*'] : CORS_ORIGINS;
 
 // Request-scoped identity for tool callbacks. The MCP SDK invokes tool
@@ -86,7 +104,7 @@ async function validateBearer(req) {
   }
   const token = header.slice(7);
   try {
-    const { payload } = await jwtVerify(token, jwks, { issuer: ISSUER, audience: MCP_AUDIENCE });
+    const { payload } = await jwtVerify(token, await getJwks(), { issuer: ISSUER, audience: MCP_AUDIENCE });
     if (payload.act && typeof payload.act === 'object' && payload.act.sub) {
       if (!AUTHORIZED_ACTORS.includes(payload.act.sub)) {
         return unauthorized('Bearer error="insufficient_scope"', `Actor "${String(payload.act.sub).slice(0, 40)}" is not an authorized intermediary.`);
