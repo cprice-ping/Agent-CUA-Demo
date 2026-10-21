@@ -1,0 +1,197 @@
+"""SkyPath travel agent — ADK LlmAgent deployed to Vertex AI Agent Engine.
+
+Mirrors the NotFlux agent pattern (../NotFlux-MCP/notflux-agent/agent.py):
+
+- The agent is initialised WITHOUT any McpToolset. A `before_agent_callback`
+  reads the delegated PingOne token from Vertex session state
+  (`pingone_authorization`, injected by the SkyPath BFF when it creates the
+  session) and rebuilds the McpToolset with that Authorization header before
+  every turn. Fail-closed: no token in state → no tools this turn.
+
+- Token flow (two hops, both started by the SkyPath BFF):
+    1. BFF: person access token --RFC 8693--> agent_token
+       (aud=skypath-flights-mcp, act.sub = the BFF's workload identity),
+       stored in Vertex session state as `pingone_authorization`.
+    2. Agent, each turn: agent_token --RFC 8693--> mcp_token (same audience,
+       fresh expiry) used as the McpToolset bearer against the Flights MCP.
+
+- The Flights MCP server validates the JWT (issuer, audience) and the
+  act.sub allowlist, and books go through its HITL contract:
+  hitl_required → approval_url → human approves in PingOne → retry with
+  transaction_id. The instruction below makes the agent carry that JSON
+  through unchanged so the chat UI can render the approval card.
+
+Exported for deploy.py to wrap in AdkApp after vertexai.init().
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import time
+from typing import Optional
+
+import requests as http_requests
+from google.genai import types
+from google.adk.agents import callback_context
+from google.adk.agents import llm_agent
+from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
+from google.adk.tools.mcp_tool.mcp_toolset import McpToolset
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger('skypath-agent')
+
+# ─── Configuration (engine env, set in deploy.py) ────────────────────────────
+
+_TOKEN_ENDPOINT = os.environ.get(
+    'PINGONE_TOKEN_ENDPOINT',
+    'https://auth.ping-demos.com/as/token',
+)
+_EXCHANGE_CLIENT_ID = os.environ.get('EXCHANGE_CLIENT_ID', '')
+_EXCHANGE_CLIENT_SECRET = os.environ.get('EXCHANGE_CLIENT_SECRET', '')
+_MCP_URL = os.environ.get('MCP_URL', 'https://flights-mcp.ping-demos.com/mcp')
+_MCP_AUDIENCE = os.environ.get('MCP_AUDIENCE', 'skypath-flights-mcp')
+_MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:flights skypath:book')
+_MODEL = os.environ.get('AGENT_MODEL', 'gemini-2.5-flash')
+
+_SUBJECT_TOKEN_TYPE = os.environ.get(
+    'SUBJECT_TOKEN_TYPE', 'urn:ietf:params:oauth:token-type:access_token'
+)
+
+_mcp_token_cache: dict[str, tuple[str, float]] = {}
+
+
+def _get_vertex_agent_id() -> Optional[str]:
+    """The engine resource id Vertex injects at runtime (projects/.../reasoningEngines/{id})."""
+    return os.environ.get('GOOGLE_CLOUD_AIPLATFORM_REASONING_ENGINE_ID') or os.environ.get(
+        'VERTEX_REASONING_ENGINE_ID'
+    )
+
+
+def _exchange_for_mcp_token(agent_token: str) -> str:
+    """RFC 8693: agent_token → fresh mcp_token (aud=skypath-flights-mcp)."""
+    # Skip the exchange when the cached token still has life (keyed by the
+    # presented agent token; sweeps keep the cache bounded).
+    now = time.time()
+    if len(_mcp_token_cache) > 256:
+        for k in [k for k, (_, exp) in _mcp_token_cache.items() if exp <= now]:
+            del _mcp_token_cache[k]
+    cached = _mcp_token_cache.get(agent_token)
+    if cached and now < cached[1]:
+        return cached[0]
+
+    if not _EXCHANGE_CLIENT_ID or not _EXCHANGE_CLIENT_SECRET:
+        raise RuntimeError('EXCHANGE_CLIENT_ID/SECRET not configured')
+
+    basic_cred = base64.b64encode(
+        f'{_EXCHANGE_CLIENT_ID}:{_EXCHANGE_CLIENT_SECRET}'.encode()
+    ).decode()
+
+    payload: dict[str, str] = {
+        'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange',
+        'subject_token': agent_token,
+        'subject_token_type': _SUBJECT_TOKEN_TYPE,
+        'requested_token_type': 'urn:ietf:params:oauth:token-type:access_token',
+        'scope': _MCP_SCOPE,
+        'audience': _MCP_AUDIENCE,
+    }
+    agent_id = _get_vertex_agent_id()
+    if agent_id:
+        payload['agent_id'] = agent_id
+
+    resp = http_requests.post(
+        _TOKEN_ENDPOINT,
+        data=payload,
+        headers={'Authorization': f'Basic {basic_cred}'},
+        timeout=10,
+    )
+    if not resp.ok:
+        logger.error('exchange_for_mcp_token: %s %s — %s', resp.status_code, resp.reason, resp.text[:800])
+    resp.raise_for_status()
+    result = resp.json()
+    mcp_token = result['access_token']
+    expires_in = int(result.get('expires_in', 3600))
+    _mcp_token_cache[agent_token] = (mcp_token, now + expires_in - 30)
+    logger.info('exchange_for_mcp_token: ok')
+    return mcp_token
+
+
+def inject_mcp_auth(callback_context: callback_context.CallbackContext) -> Optional[types.Content]:
+    """Rebuild the authenticated McpToolset before every turn (NotFlux pattern).
+
+    McpToolset connects lazily when tools resolve — after this callback — so
+    rebuilding here guarantees the fresh token is on the connection.
+    """
+    auth = callback_context.state.get('pingone_authorization', '')
+    logger.info('inject_mcp_auth: auth_present=%s', bool(auth))
+    if not auth:
+        return None  # no delegated identity this turn → no tools (fail-closed)
+
+    agent_token = auth.removeprefix('Bearer ').strip()
+    try:
+        mcp_token = _exchange_for_mcp_token(agent_token)
+    except Exception as exc:  # noqa: BLE001
+        # Never fall back to the un-refreshed token: it may be expired or the
+        # delegation may have been revoked.
+        logger.error('inject_mcp_auth: exchange failed — %s. MCP tools unavailable this turn.', exc)
+        return None
+
+    agent = callback_context.get_invocation_context().agent
+    non_mcp = [t for t in agent.tools if not isinstance(t, McpToolset)]
+    agent.tools = non_mcp + [
+        McpToolset(
+            connection_params=StreamableHTTPConnectionParams(
+                url=_MCP_URL,
+                headers={'Authorization': f'Bearer {mcp_token}'},
+            )
+        )
+    ]
+    return None
+
+
+INSTRUCTION = """
+You are the SkyPath travel agent, embedded in the SkyPath Airlines flights page.
+
+## Tools
+- list_airports, search_flights, get_flight are the ONLY source of flight data.
+  Never invent flights, prices, or booking ids.
+- book_flight books a flight for the person you are acting for.
+
+## Search procedure
+1. Resolve city names to airport codes with list_airports (accepts codes and
+   city names like "NYC" or "San Francisco").
+2. search_flights(origin, destination, date YYYY-MM-DD, passengers, max_price?).
+3. If the person hasn't given a date, ask for one. Never guess dates.
+4. Summarize results in one or two short sentences — cite flight number, times,
+   and total price for the best option. Offer alternatives briefly.
+
+## Booking procedure — HITL rules, follow strictly
+1. Confirm the flight and passenger count with the person BEFORE calling book_flight.
+2. book_flight may return a JSON object with hitl_required=true. This is NOT a
+   failure. Respond with that JSON object UNCHANGED (as a JSON code block) so
+   the chat UI can render the approval card. Tell the person in one sentence
+   that they need to approve the booking in PingOne.
+3. After the person approves, the client will ask you to retry — call
+   book_flight again with the SAME arguments plus the transaction_id from the
+   challenge. The retry returns the confirmed booking.
+4. If a retry returns an error about approval or preferences, relay it plainly.
+
+## Style
+Short, direct sentences. No markdown tables. Never restate full flight lists —
+highlight the best match and offer to book it.
+""".strip()
+
+root_agent = llm_agent.LlmAgent(
+    name='skypath-agent',
+    model=_MODEL,
+    description='Travel agent embedded in the SkyPath Airlines demo — searches and books flights on behalf of the signed-in person.',
+    sub_agents=[],
+    instruction=INSTRUCTION,
+    before_agent_callback=inject_mcp_auth,
+    tools=[
+        # No McpToolset here — inject_mcp_auth adds the authenticated toolset
+        # before every turn.
+    ],
+)

@@ -23,6 +23,14 @@ const {
   // Environment-dropped: PingOne binds the host to one environment, so the
   // issuer is the bare host + /as with NO environment id in the path.
   PINGONE_CUSTOM_DOMAIN,
+  // Embedded agent (Vertex AI Agent Engine) — see skypath-agent/.
+  AGENT_RESOURCE,                // projects/{p}/locations/{l}/reasoningEngines/{id}
+  AGENT_REGION = 'us-west1',
+  EXCHANGE_CLIENT_ID,
+  EXCHANGE_CLIENT_SECRET,
+  MCP_AUDIENCE = 'skypath-flights-mcp',
+  MCP_SCOPE = 'skypath:flights skypath:book',
+  GOOGLE_APPLICATION_CREDENTIALS_JSON, // GCP SA key (JSON) for the Agent Engine API
 } = process.env;
 
 // PingOne MyAccount lives under the custom domain (env ID is dropped for
@@ -34,6 +42,82 @@ const myAccountUrl = PINGONE_CUSTOM_DOMAIN
 
 // Custom domains map the auth and apps hosts but NOT api.pingone.com.
 const PINGONE_API_BASE = 'https://api.pingone.com/v1';
+
+// ─── Embedded agent (Vertex AI Agent Engine BFF) ─────────────────────────────
+// The browser never talks to Google. The app holds the person token in
+// session, exchanges it for an agent token (RFC 8693, aud=skypath-flights-mcp,
+// act.sub = this app's exchange identity), creates the Vertex session with
+// that token in state, and pipes streamQuery NDJSON to the browser as AG-UI
+// SSE. Pattern: NotFlux notflux-app/backend/src/server.ts.
+
+const AGENT_ENABLED = Boolean(AGENT_RESOURCE && EXCHANGE_CLIENT_ID && EXCHANGE_CLIENT_SECRET);
+const AGENT_API_BASE = AGENT_RESOURCE
+  ? `https://${AGENT_REGION}-aiplatform.googleapis.com/v1/${AGENT_RESOURCE}`
+  : null;
+
+// GCP credential for the Agent Engine API. A service-account key from the
+// k8s secret (GOOGLE_APPLICATION_CREDENTIALS_JSON) — the demo-simple path;
+// WIF via a projected SA token is the production upgrade.
+let _googleAuthClient = null;
+async function getGoogleAuthClient() {
+  if (_googleAuthClient) return _googleAuthClient;
+  if (!GOOGLE_APPLICATION_CREDENTIALS_JSON) {
+    throw new Error('GOOGLE_APPLICATION_CREDENTIALS_JSON is not configured');
+  }
+  const credentials = JSON.parse(
+    Buffer.from(GOOGLE_APPLICATION_CREDENTIALS_JSON, 'base64').toString('utf8'),
+  );
+  const { GoogleAuth } = await import('google-auth-library');
+  _googleAuthClient = new GoogleAuth({ credentials, scopes: ['https://www.googleapis.com/auth/cloud-platform'] });
+  return _googleAuthClient;
+}
+
+async function getGoogleBearer() {
+  const auth = await getGoogleAuthClient();
+  const client = await auth.getClient();
+  const { token } = await client.getAccessToken();
+  if (!token) throw new Error('could not obtain a Google access token');
+  return token;
+}
+
+// RFC 8693: person access token → agent token for the Flights MCP.
+// aud = skypath-flights-mcp; the MCP server requires act (delegation
+// attestation) — PingOne stamps act.sub from the exchange client's policy.
+let _agentTokenCache = { key: null, token: null, expires: 0 };
+async function exchangeForAgentToken(personToken) {
+  const now = Date.now();
+  if (_agentTokenCache.key === personToken && _agentTokenCache.token && now < _agentTokenCache.expires) {
+    return _agentTokenCache.token;
+  }
+  const issuerBase = issuerUrl();
+  const res = await fetch(`${issuerBase}/token`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Authorization: `Basic ${Buffer.from(`${EXCHANGE_CLIENT_ID}:${EXCHANGE_CLIENT_SECRET}`).toString('base64')}`,
+    },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: personToken,
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      audience: MCP_AUDIENCE,
+      scope: MCP_SCOPE,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`agent token exchange failed: ${res.status} ${body.slice(0, 200)}`);
+  }
+  const data = await res.json();
+  _agentTokenCache = {
+    key: personToken,
+    token: data.access_token,
+    expires: now + (data.expires_in ?? 3600) * 1000 - 30_000,
+  };
+  return _agentTokenCache.token;
+}
 
 const isProduction = process.env.NODE_ENV === 'production';
 let publicOrigin = APP_BASE_URL || (!isProduction ? `http://localhost:${PORT}` : null);
@@ -731,6 +815,203 @@ app.get('/api/preferences/last', requireApiAuth, (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({ preferences });
 });
+
+// ─── Agent BFF (Vertex AI Agent Engine) ──────────────────────────────────────
+
+// Session status for the chat island: whether the agent path is configured.
+app.get('/api/agent/status', requireApiAuth, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    enabled: AGENT_ENABLED,
+    agent: req.session.agent ?? { isAgent: false, evidence: [] },
+  });
+});
+
+// Create (or reuse) the Vertex session with the delegated person identity.
+app.post('/api/agent/sessions', requireApiAuth, async (req, res) => {
+  if (!AGENT_ENABLED) return res.status(503).json({ error: 'Agent is not configured' });
+  try {
+    const personToken = req.session.tokens?.access_token;
+    if (!personToken) return res.status(401).json({ error: 'No person token in session' });
+
+    const agentToken = await exchangeForAgentToken(personToken);
+    const bearer = await getGoogleBearer();
+
+    // Reuse the session id stored in the express session when present.
+    if (req.session.agentSessionId) {
+      const check = await fetch(`${AGENT_API_BASE}/sessions/${encodeURIComponent(req.session.agentSessionId)}`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (check.ok) return res.json({ sessionId: req.session.agentSessionId, reused: true });
+      // Stale (engine restart/session GC) — fall through and create a new one.
+      delete req.session.agentSessionId;
+    }
+
+    const create = await fetch(`${AGENT_API_BASE}/sessions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: req.session.user?.sub ?? 'anonymous',
+        sessionState: {
+          // Never the raw person token: the agent token carries aud=MCP and
+          // the act claim attesting this app as the acting intermediary.
+          pingone_authorization: `Bearer ${agentToken}`,
+          skypath_user: req.session.user?.sub ?? null,
+        },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!create.ok) {
+      const body = await create.text().catch(() => '');
+      console.error('[Agent Sessions] create failed:', create.status, body.slice(0, 300));
+      return res.status(502).json({ error: 'Could not create the agent session' });
+    }
+    const data = await create.json();
+    req.session.agentSessionId = data.name?.split('/').pop() ?? data.id ?? null;
+    res.json({ sessionId: req.session.agentSessionId, reused: false });
+  } catch (err) {
+    console.error('[Agent Sessions]', err.message);
+    res.status(502).json({ error: 'Agent session creation failed' });
+  }
+});
+
+// Chat: streamQuery → AG-UI SSE. A `resume` array re-enters the turn after a
+// HITL approval (plain-text instruction per the NotFlux interrupt pattern).
+app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
+  if (!AGENT_ENABLED) return res.status(503).json({ error: 'Agent is not configured' });
+
+  const sessionId = req.session.agentSessionId;
+  if (!sessionId) return res.status(400).json({ error: 'No agent session — call /api/agent/sessions first' });
+
+  const message = typeof req.body?.message === 'string' ? req.body.message.slice(0, 4000) : '';
+  const resume = Array.isArray(req.body?.resume) ? req.body.resume.slice(0, 4) : [];
+  if (!message && !resume.length) return res.status(400).json({ error: 'message or resume required' });
+
+  let prompt = message;
+  if (resume.length) {
+    const r = resume[0];
+    prompt = [
+      'HITL approval complete. Retry the same tool call now.',
+      `event_type: ${String(r.event_type ?? 'davinci-approval').slice(0, 64)}`,
+      `transaction_id: ${String(r.transaction_id ?? '').slice(0, 64)}`,
+      'Use transaction_id as the tool argument alongside the original tool inputs.',
+    ].join('\n');
+  }
+
+  try {
+    const personToken = req.session.tokens?.access_token;
+    const agentToken = await exchangeForAgentToken(personToken);
+    const bearer = await getGoogleBearer();
+
+    const upstream = await fetch(`${AGENT_API_BASE}:streamQuery`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        class_method: 'async_stream_query',
+        input: { message: prompt, user_id: req.session.user?.sub ?? 'anonymous', session_id: sessionId },
+      }),
+    });
+    if (!upstream.ok || !upstream.body) {
+      const body = await upstream.text().catch(() => '');
+      console.error('[Agent Chat] streamQuery failed:', upstream.status, body.slice(0, 300));
+      return res.status(502).json({ error: 'The agent could not be reached' });
+    }
+
+    // Pipe the NDJSON stream to the browser as AG-UI SSE.
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    const sse = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    sse('run_started', { runId: sessionId, threadId: sessionId });
+
+    let buffer = '';
+    const emittedInterrupts = new Set();
+    upstream.body.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      let idx;
+      while ((idx = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line) continue;
+        let evt;
+        try { evt = JSON.parse(line.replace(/^data:\s*/, '')); } catch { continue; }
+        const text = evt?.content?.parts?.map(p => p.text).filter(Boolean).join('') ?? '';
+        const fnResponse = findHitlChallenge(evt);
+        if (fnResponse) {
+          const tid = fnResponse.transaction_id ?? fnResponse.transactionId ?? fnResponse.id ?? 'hitl';
+          if (!emittedInterrupts.has(tid)) {
+            emittedInterrupts.add(tid);
+            sse('run_finished', {
+              runId: sessionId,
+              outcome: {
+                type: 'interrupt',
+                interrupts: [{
+                  id: tid,
+                  reason: 'input_required',
+                  message: fnResponse.message ?? 'Approval required',
+                  responseSchema: { transaction_id: { type: 'string' } },
+                  metadata: {
+                    event_type: fnResponse.event_type ?? 'davinci-approval',
+                    transaction_id: tid,
+                    approval_url: fnResponse.approval_url,
+                    booking_context: fnResponse.booking_context,
+                  },
+                }],
+              },
+            });
+          }
+        } else if (text) {
+          sse('text_message_chunk', { runId: sessionId, role: 'assistant', delta: text });
+        }
+      }
+    });
+    upstream.body.on('end', () => {
+      if (!res.writableEnded && emittedInterrupts.size === 0) {
+        sse('run_finished', { runId: sessionId, outcome: { type: 'success' } });
+      }
+      res.end();
+    });
+    upstream.body.on('error', (err) => {
+      console.error('[Agent Chat] stream error:', err.message);
+      if (!res.writableEnded) {
+        sse('run_error', { runId: sessionId, message: 'The agent stream failed' });
+        res.end();
+      }
+    });
+    req.on('close', () => {
+      try { upstream.body.destroy(); } catch { /* already gone */ }
+    });
+  } catch (err) {
+    console.error('[Agent Chat]', err.message);
+    if (!res.headersSent) res.status(502).json({ error: 'Agent chat failed' });
+    else if (!res.writableEnded) res.end();
+  }
+});
+
+// Find a HITL challenge anywhere in a streamQuery event payload (NotFlux
+// findHitlChallenge pattern): the MCP tool returns hitl_required=true and the
+// agent may echo it in text or nest it in function_response structures.
+function findHitlChallenge(value, depth = 0) {
+  if (depth > 8 || value == null) return null;
+  if (typeof value === 'string') {
+    if (!value.includes('hitl_required')) return null;
+    try {
+      const cleaned = value.replace(/^```(?:json)?\s*|\s*```$/g, '');
+      return findHitlChallenge(JSON.parse(cleaned), depth + 1);
+    } catch { return null; }
+  }
+  if (typeof value !== 'object') return null;
+  if (value.hitl_required === true) return value;
+  for (const child of Object.values(value)) {
+    const hit = findHitlChallenge(child, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
 
 // ─── Start ────────────────────────────────────────────────────────────────────
 // Startup assertion: flight-data invariants must hold before serving traffic.

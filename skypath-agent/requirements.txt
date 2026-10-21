@@ -1,0 +1,6 @@
+google-cloud-aiplatform[adk,reasoningengine]==1.162.0
+google-adk[mcp]==2.5.0
+google-genai==2.14.0
+pydantic==2.13.4
+cloudpickle==3.1.2
+requests>=2.31
