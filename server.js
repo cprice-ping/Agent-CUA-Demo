@@ -58,32 +58,36 @@ function isPlaceholderSecret(secret) {
   return !secret || secret === 'skypath-demo-secret-CHANGE-IN-PROD' || secret === 'change-me-to-a-long-random-secret';
 }
 
-// Single source of truth for flight data — shared with the browser.
-const { AIRPORTS, generateFlights } = require('./public/js/flight-engine.js');
+// Flight data moved to the flights-api service (the agent's MCP path fronts
+// the same API). The app calls it in-cluster; the browser keeps the same
+// engine module for instant client-side rendering.
+const FLIGHTS_API_URL = process.env.FLIGHTS_API_URL || 'http://localhost:8181';
+
+// Canonical booking-context validation now delegates to the API, which
+// re-resolves the selection server-side (same PRNG contract). Returns the
+// canonical flight object or null — the same contract the local function
+// used to have.
+async function canonicalBookingContext(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  try {
+    const res = await fetch(`${FLIGHTS_API_URL}/api/bookings/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookingContext: input }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.booking ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function isValidDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T12:00:00`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-}
-
-function canonicalBookingContext(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-  const { from, to, date, passengers, flightId } = input;
-  if (!Object.hasOwn(AIRPORTS, from) || !Object.hasOwn(AIRPORTS, to) || from === to) return null;
-  if (!isValidDate(date) || Number.isNaN(Date.parse(`${date}T12:00:00`))) return null;
-  const pax = Number(passengers);
-  if (!Number.isInteger(pax) || pax < 1 || pax > 4) return null;
-  if (typeof flightId !== 'string' || flightId.length > 80) return null;
-  const flights = generateFlights(from, to, date, pax);
-  // Primary: the exact id ("<flightNumber>-<date>"). Fallback: a bare flight
-  // number ("SP785") — flight numbers are unique within a generated list, so
-  // this still resolves to exactly one server-side flight. Clients that grab
-  // the number from UI text instead of the card's data attribute keep working.
-  const flight = flights.find(item => item.id === flightId)
-    ?? (flightId.length <= 8 ? flights.find(item => item.flightNumber === flightId) : undefined);
-  if (!flight) return null;
-  return { ...flight };
 }
 
 // ─── Token snapshot + agent-claim heuristics ─────────────────────────────────
@@ -139,24 +143,16 @@ function agentVerdict(tokenSet) {
   return verdict;
 }
 
-// Diagnose why a booking payload failed validation. Logs only the reason and
-// the request's route/date/pax/flightId fields — flight metadata the client
-// itself chose, no tokens or PII. Used to pin the "Invalid flight selection"
-// reports; keep while the demo is under active debugging.
+// Diagnose why a booking payload failed validation. The canonical check now
+// runs in the flights-api, so the app only reports the failure plus the
+// fields the client itself sent — no tokens or PII.
 function bookingRejectionReason(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return 'missing or malformed bookingContext body';
   const { from, to, date, passengers, flightId } = input;
-  if (!Object.hasOwn(AIRPORTS, from)) return `unknown origin "${String(from).slice(0, 8)}"`;
-  if (!Object.hasOwn(AIRPORTS, to)) return `unknown destination "${String(to).slice(0, 8)}"`;
-  if (from === to) return 'origin equals destination';
-  if (!isValidDate(date)) return `invalid date "${String(date).slice(0, 12)}"`;
-  const pax = Number(passengers);
-  if (!Number.isInteger(pax) || pax < 1 || pax > 4) return `invalid passengers ${String(passengers).slice(0, 6)}`;
-  if (typeof flightId !== 'string' || !flightId || flightId.length > 80) return 'missing or malformed flightId';
-  const flights = generateFlights(from, to, date, pax);
-  if (flights.find(item => item.id === flightId)) return 'matched (should not have failed)';
-  if (flights.find(item => item.flightNumber === flightId)) return `flightId "${flightId.slice(0, 12)}" is a bare flight number that exists — id/number mismatch path`;
-  return `flightId "${flightId.slice(0, 16)}" not in regenerated list [${flights.map(f => f.id).join(', ')}]`;
+  if (from !== undefined && to !== undefined) {
+    return `rejected by flights-api (from=${String(from).slice(0, 8)} to=${String(to).slice(0, 8)} date=${String(date).slice(0, 12)} pax=${String(passengers).slice(0, 6)} flightId="${String(flightId).slice(0, 16)}")`;
+  }
+  return 'malformed bookingContext';
 }
 
 // ─── Trust ingress proxy for TLS termination ────────────────────────────────
@@ -408,7 +404,7 @@ app.post('/api/book-initiate', requireApiAuth, async (req, res) => {
     return res.status(503).json({ error: 'Booking authorization is not configured' });
   }
 
-  const booking = canonicalBookingContext(req.body?.bookingContext);
+  const booking = await canonicalBookingContext(req.body?.bookingContext);
   if (!booking) {
     console.warn('[Book Initiate] rejected:', bookingRejectionReason(req.body?.bookingContext));
     return res.status(400).json({ error: 'Invalid flight selection' });

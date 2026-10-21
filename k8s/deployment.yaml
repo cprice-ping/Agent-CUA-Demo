@@ -17,9 +17,12 @@ spec:
     spec:
       containers:
         - name: skypath-demo
-          image: docker.io/pricecs/skypath-demo:20261021-1250
+          image: docker.io/pricecs/skypath-demo:latest
           ports:
             - containerPort: 3000
+          env:
+            - name: FLIGHTS_API_URL
+              value: http://skypath-flights-api.ping-devops-cprice.svc.cluster.local
           envFrom:
             - secretRef:
                 name: skypath-env

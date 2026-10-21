@@ -1,0 +1,14 @@
+{
+  "name": "skypath-flights-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SkyPath Flights API — flight search, quoting, and booking records. Fronted by the flights-mcp server for the agent path; consumed by the SkyPath app in-cluster.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/consistency.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
