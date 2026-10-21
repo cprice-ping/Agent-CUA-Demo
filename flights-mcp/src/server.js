@@ -17,7 +17,7 @@
 
 import express from 'express';
 import cors from 'cors';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, jwtVerify, decodeJwt } from 'jose';
 import { randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -34,6 +34,8 @@ const SKIP_AUTH = process.env.SKIP_AUTH === 'true';
 const ISSUER = process.env.PINGONE_ISSUER ?? 'https://auth.ping-demos.com/as';
 const JWKS_URI = process.env.PINGONE_JWKS_URI ?? `${ISSUER}/.well-known/jwks.json`;
 const MCP_AUDIENCE = process.env.MCP_AUDIENCE ?? 'skypath-flights-mcp';
+// PingOne Authorize decision endpoint dedicated to this MCP server (booking PDP)
+const PDP_URL = process.env.PDP_URL ?? '';
 // Comma-separated workload identities allowed to be act.sub (the SkyPath BFF)
 const AUTHORIZED_ACTORS = (process.env.AUTHORIZED_ACTORS ?? '').split(',').map(s => s.trim()).filter(Boolean);
 
@@ -110,7 +112,20 @@ async function validateBearer(req) {
   }
 }
 
-// ─── agentPreferences (per-call policy input) ────────────────────────────────
+// ─── PingOne Authorize PDP (the policy decision point) ──────────────────────
+// The booking decision lives in PingOne Authorize, evaluated at a decision
+// endpoint dedicated to this MCP server:
+//   PDP_URL = https://api.pingone.com/v1/environments/{envId}/decisionEndpoints/{id}
+// Request shape (operator-defined policy inputs):
+//   { parameters: { "Request.Token": <person access token JSON>,
+//                   "Request.Booking": <flight summary JSON> },
+//     userContext: { user: { id: <person sub> } } }
+// The policy fetches the person's agentPreferences itself from the user id —
+// this server sends identity + flight facts only. Client-credentials worker
+// auth (PINGONE_WORKER_ID/SECRET) calls the endpoint.
+//
+// Dev bypass: PREFS_DEV_ALLOW_ALL=true skips the PDP so local testing can
+// exercise the HITL flow without a worker credential. NEVER set in prod.
 
 let workerTokenCache = { token: null, expires: 0 };
 
@@ -130,62 +145,49 @@ async function getWorkerToken() {
   return workerTokenCache.token;
 }
 
-function parseStoredPreferences(raw) {
-  const entry = Array.isArray(raw) ? raw[0] : raw;
-  const skypath = entry && typeof entry === 'object' ? entry.skypath : null;
-  return skypath && typeof skypath === 'object' ? skypath : null;
-}
-
-async function getAgentPreferences(sub) {
-  // Dev bypass: a permissive dev profile so local/P2 testing can exercise the
-  // HITL flow without a worker credential. NEVER set in production deploys.
+// Booking decision. Returns { allowed: true } or { allowed: false, reason }.
+async function checkBookingPolicy(identity, flight, personToken) {
   if (process.env.PREFS_DEV_ALLOW_ALL === 'true') {
-    return { 'agent-allowed': true, 'booking-options': ['Direct', 'Economy', 'Business'], notify: 'AutoPilot', 'range-min': '0', 'range-max': '1000' };
+    return { allowed: true };
   }
-  if (!PINGONE_WORKER_ID || !PINGONE_WORKER_SECRET || !PINGONE_ENV_ID) return null; // policy layer unconfigured
+  if (!PDP_URL || !PINGONE_WORKER_ID || !PINGONE_WORKER_SECRET) {
+    return { allowed: false, reason: 'The policy decision point is not configured for this server — booking is disabled (fail-closed).' };
+  }
   try {
     const token = await getWorkerToken();
-    const res = await fetch(`${PINGONE_API_BASE}/environments/${PINGONE_ENV_ID}/users/${encodeURIComponent(sub)}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(8000),
+    const res = await fetch(PDP_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        parameters: {
+          'Request.Token': JSON.stringify(decodeJwt(personToken)),
+          'Request.Booking': JSON.stringify({
+            flightId: flight.id,
+            flightNumber: flight.flightNumber,
+            from: flight.from,
+            to: flight.to,
+            date: flight.date,
+            stops: flight.stops,
+            totalPrice: flight.totalPrice,
+            passengers: flight.passengers,
+          }),
+        },
+        userContext: { user: { id: identity.sub } },
+      }),
+      signal: AbortSignal.timeout(10_000),
     });
-    if (!res.ok) return null;
-    const user = await res.json();
-    return parseStoredPreferences(user.agentPreferences);
-  } catch {
-    return null;
-  }
-}
-
-// Enforce the person's preferences against a prospective booking. Returns
-// null when allowed, or a structured refusal the agent can read.
-async function checkBookingPolicy(identity, flight) {
-  const prefs = await getAgentPreferences(identity.sub);
-  if (!prefs) {
-    return { allowed: false, reason: 'No agentPreferences found for the caller. Ask the person to save their Agent Preferences first.' };
-  }
-  if (prefs['agent-allowed'] !== true) {
-    return { allowed: false, reason: 'The person has not allowed agents to book on their behalf (agent-allowed is false).' };
-  }
-  if (prefs.notify === 'ReadOnly') {
-    return { allowed: false, reason: 'The person set Operating Mode to Read-only: search is allowed, bookings are not.' };
-  }
-  const options = Array.isArray(prefs['booking-options']) ? prefs['booking-options'] : [];
-  if (options.length) {
-    const wanted = [];
-    if (flight.stops === 0) wanted.push('Direct');
-    if ((flight.cabin ?? '').toLowerCase() === 'business') wanted.push('Business');
-    else wanted.push('Economy');
-    if (!wanted.some(w => options.includes(w))) {
-      return { allowed: false, reason: `Flight options [${options.join(', ')}] do not cover this itinerary (needs one of ${wanted.join('/')}).` };
+    if (!res.ok) {
+      return { allowed: false, reason: `The policy decision point returned ${res.status} — booking is disabled until it recovers (fail-closed).` };
     }
+    const decision = await res.json();
+    // PingOne Authorize decision endpoints return { decision: "Permit"|"Deny" } (or in a
+    // `result`/`policy` wrapper depending on the policy tree). Normalize both.
+    const outcome = (decision.decision ?? decision.result ?? decision.Decision ?? '').toString().toLowerCase();
+    if (outcome === 'permit') return { allowed: true };
+    return { allowed: false, reason: decision.reason ?? decision.message ?? `The person's policy denied this booking (${outcome || 'no decision'}).` };
+  } catch (err) {
+    return { allowed: false, reason: `The policy decision point is unreachable (${err.message}) — booking is disabled (fail-closed).` };
   }
-  const min = Number(prefs['range-min'] ?? 0);
-  const max = Number(prefs['range-max'] ?? 1000);
-  if (Number.isFinite(min) && Number.isFinite(max) && (flight.totalPrice < min || flight.totalPrice > max)) {
-    return { allowed: false, reason: `Total price $${flight.totalPrice} is outside the person's range $${min}-$${max}.` };
-  }
-  return { allowed: true };
 }
 
 // ─── Tool implementations (flights-api HTTP) ────────────────────────────────
@@ -292,7 +294,7 @@ mcp.registerTool('book_flight', {
   }
 
   // First call: policy gate (agentPreferences), then create pending booking
-  const policy = await checkBookingPolicy(identity, flight);
+  const policy = await checkBookingPolicy(identity, flight, currentToken());
   if (!policy.allowed) return toolError(`Booking refused by the person's agent preferences: ${policy.reason}`);
 
   const create = await api('/api/bookings', {

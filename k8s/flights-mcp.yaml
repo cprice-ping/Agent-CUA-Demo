@@ -38,6 +38,11 @@ spec:
               value: https://flights-mcp.ping-demos.com
             - name: FLIGHTS_API_URL
               value: http://skypath-flights-api.ping-devops-cprice.svc.cluster.local
+            - name: PDP_URL
+              valueFrom:
+                secretKeyRef:
+                  name: skypath-flights-mcp-env
+                  key: PDP_URL
             - name: APPROVAL_APP_URL
               value: https://skypath.ping-demos.com
             - name: CORS_ORIGINS
@@ -104,7 +109,9 @@ metadata:
     nginx.ingress.kubernetes.io/backend-protocol: HTTP
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
-    cert-manager.io/cluster-issuer: letsencrypt-ping-cloud
+    # namespaced issuer (http-01 via nginx-public) — the cluster issuer only
+    # solves pingidentity.cloud zones via Route53
+    cert-manager.io/issuer: letsencrypt-http01-skypath
 spec:
   ingressClassName: nginx-public
   rules:
