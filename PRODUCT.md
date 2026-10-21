@@ -43,7 +43,6 @@ The product name is SkyPath Airlines. Existing product copy uses a welcoming, tr
 - Working Express entry point: `server.js`
 - Public landing page: `public/index.html`
 - Authenticated search and booking flow: `public/flights.html`
-- Booking decision detail surface: `public/flight-detail.html`
 - Shared visual styles: `public/style.css`
 - PingOne Signals SDK references in the public pages
 - Kubernetes deployment and ingress manifests under `k8s/`
