@@ -20,7 +20,20 @@ spec:
                 name: skypath-demo
                 port:
                   number: 80
+    - host: skypath.ping-demos.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: skypath-demo
+                port:
+                  number: 80
   tls:
     - hosts:
         - skypath-demo.pingidentity.cloud
       secretName: skypath-demo-tls
+    - hosts:
+        - skypath.ping-demos.com
+      secretName: skypath-ping-demos-tls
