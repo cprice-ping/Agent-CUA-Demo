@@ -902,7 +902,11 @@ app.post('/api/agent/sessions', requireApiAuth, async (req, res) => {
       return res.status(502).json({ error: 'Could not create the agent session' });
     }
     const data = await create.json();
-    req.session.agentSessionId = data.name?.split('/').pop() ?? data.id ?? null;
+    // The create response's `name` is the wrapping OPERATION resource
+    // (…/sessions/<sessionId>/operations/<opId>) — the session id is the
+    // segment right after /sessions/, not the last path segment.
+    const sessionMatch = data.name?.match(/\/sessions\/(\d+)/);
+    req.session.agentSessionId = sessionMatch?.[1] ?? data.id ?? null;
     res.json({ sessionId: req.session.agentSessionId, reused: false });
   } catch (err) {
     console.error('[Agent Sessions]', err.message);
