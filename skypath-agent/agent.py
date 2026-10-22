@@ -79,6 +79,9 @@ _MODEL = os.environ.get('AGENT_MODEL', 'gemini-2.5-flash')
 _ACTOR_TOKEN_AUDIENCE = os.environ.get('ACTOR_TOKEN_AUDIENCE', _TOKEN_ENDPOINT)
 SEND_ACTOR_TOKEN = os.environ.get('SEND_ACTOR_TOKEN', 'true').lower() in ('1', 'true', 'yes')
 
+# Hop 2 is the 3rd-party exchange: the subject (the BFF's agent_token) is a
+# PingOne-minted JWT and the actor is a Google-issued OIDC token — both typed
+# as jwt per PingOne's TE requirements.
 _SUBJECT_TOKEN_TYPE = os.environ.get(
     'SUBJECT_TOKEN_TYPE', 'urn:ietf:params:oauth:token-type:jwt'
 )

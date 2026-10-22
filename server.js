@@ -105,10 +105,11 @@ async function exchangeForAgentToken(personToken) {
     body: new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: personToken,
-      // PingOne's TE endpoint only accepts JWT-typed inputs — the person's
-      // sign-in access token is a JWT (DaVinci-minted), so declare it as such.
-      subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
-      requested_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+      // Hop 1 is 1st-party: the person token is PingOne-issued (DaVinci-minted
+      // access token), typed as access_token. PingOne stamps act.sub from this
+      // client's own identity — the BFF as acting intermediary.
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
       audience: AGENT_TOKEN_AUDIENCE,
       scope: AGENT_SCOPE,
     }),
