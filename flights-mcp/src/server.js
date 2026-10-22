@@ -265,6 +265,30 @@ function toolError(message) {
 function buildServer() {
   const mcp = new McpServer({ name: 'skypath-flights', version: '1.0.0' });
 
+  // Date grounding: the model's sense of "today" drifts (training cutoff,
+  // long sessions), and search/book reject past dates. This tool anchors
+  // relative phrases — "tomorrow", "next Friday", "this year is 2026" — to
+  // the service's actual clock. Deterministic, no tz database, and the LLM
+  // does the arithmetic from the returned anchors.
+  mcp.registerTool('get_current_time', {
+    title: 'Get current time',
+    description: 'Get the current date and time (UTC and demo-local). Call this whenever the person uses relative dates like "tomorrow", "next week", or "this weekend" — resolve them against this before searching. Dates are YYYY-MM-DD.',
+    inputSchema: {},
+  }, async () => {
+    const now = new Date();
+    const payload = {
+      iso_now: now.toISOString(),
+      utc_date: now.toISOString().slice(0, 10),
+      utc_weekday: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][now.getUTCDay()],
+      utc_year: now.getUTCFullYear(),
+      tomorrow_utc: new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10),
+      // Search/book treat a date as valid until end-of-day UTC, so state the
+      // offset the model should apply to stay on the safe side.
+      note: 'Booking dates are interpreted in UTC. For "tomorrow" use tomorrow_utc; add days to utc_date for other relative dates.',
+    };
+    return { content: [{ type: 'text', text: JSON.stringify(payload) }] };
+  });
+
   mcp.registerTool('list_airports', {
   title: 'List airports',
   description: 'List airports SkyPath serves (code, city, name). Use this to resolve city names to codes.',
