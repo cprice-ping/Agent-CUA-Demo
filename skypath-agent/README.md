@@ -14,8 +14,12 @@ python3.12 -m venv ~/.venvs/skypath-agent && source ~/.venvs/skypath-agent/bin/a
 pip install -r requirements.txt
 gcloud auth application-default login
 
-export EXCHANGE_CLIENT_ID=<booking client id (or dedicated exchange client)>
-export EXCHANGE_CLIENT_SECRET=<matching secret>
+# PingOne exchange client for hop 2: agent_token → MCP token (3rd-party
+# exchange; the client's Trusted Issuers validate the Google actor). NOT the
+# BFF's hop-1 client.
+export MCP_EXCHANGE_CLIENT_ID=<e0f8015e-…>
+export MCP_EXCHANGE_CLIENT_SECRET=<matching secret>
+export AGENT_SERVICE_ACCOUNT=<SA>@cprice---agentic-demos.iam.gserviceaccount.com
 
 python deploy.py --create                # first deploy; prints AGENT_RESOURCE
 python deploy.py --update <engine-id>    # env/requirements updates in place
@@ -26,11 +30,17 @@ in the k8s secret `skypath-env` and roll the app.
 
 ## Identity flow
 
+Both hops run at PingOne (`https://auth.ping-demos.com/as/token`) with
+separate exchange clients, so each token carries its own audience:
+
 1. SkyPath BFF (`/api/agent/sessions`): person access token → RFC 8693 →
-   `agent_token` (aud=skypath-flights-mcp) → stored in Vertex session state
-   as `pingone_authorization`.
-2. Agent (`inject_mcp_auth`, each turn): `agent_token` → RFC 8693 → fresh
-   `mcp_token` → McpToolset Authorization header. Fail-closed.
+   `agent_token` (aud=skypath-agent, scope skypath:agent) → stored in Vertex
+   session state as `pingone_authorization`.
+2. Agent (`inject_mcp_auth`, each turn): `agent_token` (subject) + Google
+   OIDC ID token (actor, `actor_token_type=jwt`) → RFC 8693 → fresh
+   `mcp_token` (aud=skypath-mcp-server) → McpToolset Authorization header.
+   Fail-closed. The exchange client's Trusted Issuers define which Google
+   actors are valid and how they map into the act claim.
 3. Flights MCP validates issuer/audience/act and calls the PingOne
    Authorize PDP for booking decisions; HITL challenges flow back through
    the agent as unchanged JSON.

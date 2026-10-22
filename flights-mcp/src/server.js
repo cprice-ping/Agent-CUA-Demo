@@ -3,8 +3,10 @@
 // Wire: MCP Streamable HTTP at /mcp (2025-06-18 spec via @modelcontextprotocol/sdk).
 // Auth: PingOne JWT bearer on every tool call — the SkyPath BFF exchanges the
 // person's sign-in token (RFC 8693) for an agent token with
-//   aud = MCP_AUDIENCE (skypath-flights-mcp)
-//   act.sub = the BFF's workload identity (must be in AUTHORIZED_ACTORS)
+//   aud = skypath-agent (hop 1, BFF's exchange client)
+// then the agent re-exchanges it (RFC 8693, 3rd-party: Google OIDC actor) for
+//   aud = MCP_AUDIENCE (skypath-mcp-server)
+//   act.sub = the agent's Google workload identity (must be in AUTHORIZED_ACTORS)
 //   sub = the person (whose booking it is)
 // Policy: per booking tool call, load the person's agentPreferences from the
 // PingOne user record and enforce them server-side — the preferences edited
@@ -36,10 +38,12 @@ const ISSUER = process.env.PINGONE_ISSUER ?? 'https://auth.ping-demos.com/as';
 // confirmed against the custom domain's discovery document. Prefer fetching
 // the discovery document at boot so the JWKS URI can never drift.
 const JWKS_URI = process.env.PINGONE_JWKS_URI ?? `${ISSUER}/jwks`;
-const MCP_AUDIENCE = process.env.MCP_AUDIENCE ?? 'skypath-flights-mcp';
+const MCP_AUDIENCE = process.env.MCP_AUDIENCE ?? 'skypath-mcp-server';
 // PingOne Authorize decision endpoint dedicated to this MCP server (booking PDP)
 const PDP_URL = process.env.PDP_URL ?? '';
-// Comma-separated workload identities allowed to be act.sub (the SkyPath BFF)
+// Comma-separated workload identities allowed to be act.sub (the SkyPath
+// agent's Google workload identity, as mapped in by the exchange client's
+// Trusted Issuers)
 const AUTHORIZED_ACTORS = (process.env.AUTHORIZED_ACTORS ?? '').split(',').map(s => s.trim()).filter(Boolean);
 
 // agentPreferences enforcement
@@ -83,7 +87,7 @@ function currentToken() {
 
 // ─── Identity validation ─────────────────────────────────────────────────────
 
-const VALID_SCOPES = new Set(['skypath:flights', 'skypath:book', 'openid']);
+const VALID_SCOPES = new Set(['skypath:mcp:flights', 'openid']);
 
 function unauthorized(wwwAuthenticate, message) {
   return {
@@ -367,7 +371,7 @@ app.get('/.well-known/oauth-protected-resource', (_req, res) => {
   res.json({
     resource: PUBLIC_URL,
     authorization_servers: [ISSUER],
-    scopes_supported: ['skypath:flights', 'skypath:book'],
+    scopes_supported: ['skypath:mcp:flights'],
     bearer_methods_supported: ['header'],
   });
 });
@@ -387,7 +391,7 @@ const MCP_ENDPOINT = '/mcp';
 
 app.all(MCP_ENDPOINT, async (req, res) => {
   const verdict = SKIP_AUTH
-    ? { identity: { sub: 'dev-anonymous', actSub: 'dev-bypass', scopes: ['skypath:flights', 'skypath:book'], clientId: 'dev' }, token: null }
+    ? { identity: { sub: 'dev-anonymous', actSub: 'dev-bypass', scopes: ['skypath:mcp:flights'], clientId: 'dev' }, token: null }
     : await validateBearer(req);
   if (verdict.status) {
     res.status(verdict.status).set(verdict.headers).json(verdict.body);

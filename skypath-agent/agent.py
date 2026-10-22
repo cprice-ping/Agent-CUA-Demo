@@ -47,28 +47,30 @@ logger = logging.getLogger('skypath-agent')
 
 # The SkyPath BFF stores the PERSON access token in session state; this agent
 # performs the MCP-facing exchange itself, so the third-party actor — this
-# engine's Google identity — can attest the delegation at the
-# TokenExchange-AS (PingOne doesn't do 3rd-party exchange yet; the AS can be
-# swapped for P1 when it does).
+# engine's Google identity — attests the delegation at PingOne. 3rd-party
+# exchange is native: Trusted Issuers defined on the exchange client validate
+# the Google actor and map its identity into the minted token's act claim —
+# no AZ policy in the exchange path. Both hops use separate PingOne
+# exchange clients so each token carries its own audience:
 #
-#   BFF (already done): person --PingOne RFC 8693--> agent_token (aud=skypath-agent)
-#   Agent, each turn:   agent_token (subject) + Google OIDC (actor)
-#                          --TokenExchange-AS--> mcp_token (aud=skypath-flights-mcp)
+#   BFF (already done): person --PingOne RFC 8693 (client #1, scope
+#                       skypath:agent)--> agent_token (aud=skypath-agent)
+#   Agent, each turn:   agent_token (subject) + Google OIDC ID token (actor)
+#                          --PingOne RFC 8693 (client #2, scope
+#                          skypath:mcp:flights)--> mcp_token (aud=skypath-mcp-server)
 #
-# The AS cryptographically validates both tokens (PingOne JWKS / Google
-# JWKS), asks P1AZ for the delegation decision, and mints
-# sub=person, act.sub=<this engine's Google identity> — the exact value the
-# flights-mcp allowlist (AUTHORIZED_ACTORS) checks.
+# The Flights MCP server validates the JWT (issuer, audience) and the act.sub
+# allowlist — the actor identity PingOne mapped in from the Trusted Issuer.
 
 _TOKEN_ENDPOINT = os.environ.get(
-    'TOKEN_EXCHANGE_AS_URL',
-    'https://a2a-token-as.ping-devops.com/as/token',
+    'TOKEN_EXCHANGE_URL',
+    'https://auth.ping-demos.com/as/token',
 )
-_EXCHANGE_CLIENT_ID = os.environ.get('AS_CLIENT_ID', '')
-_EXCHANGE_CLIENT_SECRET = os.environ.get('AS_CLIENT_SECRET', '')
+_EXCHANGE_CLIENT_ID = os.environ.get('MCP_EXCHANGE_CLIENT_ID', '')
+_EXCHANGE_CLIENT_SECRET = os.environ.get('MCP_EXCHANGE_CLIENT_SECRET', '')
 _MCP_URL = os.environ.get('MCP_URL', 'https://flights-mcp.ping-demos.com/mcp')
-_MCP_AUDIENCE = os.environ.get('MCP_AUDIENCE', 'skypath-flights-mcp')
-_MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:flights skypath:book')
+_MCP_AUDIENCE = os.environ.get('MCP_AUDIENCE', 'skypath-mcp-server')
+_MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:mcp:flights')
 _MODEL = os.environ.get('AGENT_MODEL', 'gemini-2.5-flash')
 
 # Actor assertion: the engine's own Google identity. The metadata server
@@ -80,7 +82,8 @@ SEND_ACTOR_TOKEN = os.environ.get('SEND_ACTOR_TOKEN', 'true').lower() in ('1', '
 _SUBJECT_TOKEN_TYPE = os.environ.get(
     'SUBJECT_TOKEN_TYPE', 'urn:ietf:params:oauth:token-type:access_token'
 )
-_ACTOR_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:id_token'
+# PingOne 3rd-party exchange requires the actor assertion type `jwt`.
+_ACTOR_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:jwt'
 
 _google_identity_cache: tuple[str, float] | None = None
 
@@ -120,7 +123,7 @@ def _fetch_google_identity_token() -> Optional[str]:
 
 
 def _exchange_for_mcp_token(agent_token: str) -> str:
-    """RFC 8693 at the TokenExchange-AS: agent_token + Google actor → mcp_token."""
+    """RFC 8693 at PingOne: agent_token + Google actor → mcp_token."""
     # Skip the exchange when the cached token still has life (keyed by the
     # presented agent token; sweeps keep the cache bounded).
     now = time.time()
@@ -132,7 +135,7 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
         return cached[0]
 
     if not _EXCHANGE_CLIENT_ID or not _EXCHANGE_CLIENT_SECRET:
-        raise RuntimeError('AS_CLIENT_ID/AS_CLIENT_SECRET not configured')
+        raise RuntimeError('MCP_EXCHANGE_CLIENT_ID/MCP_EXCHANGE_CLIENT_SECRET not configured')
 
     basic_cred = base64.b64encode(
         f'{_EXCHANGE_CLIENT_ID}:{_EXCHANGE_CLIENT_SECRET}'.encode()

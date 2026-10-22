@@ -28,12 +28,13 @@ const {
   AGENT_REGION = 'us-west1',
   EXCHANGE_CLIENT_ID,
   EXCHANGE_CLIENT_SECRET,
-  MCP_AUDIENCE = 'skypath-flights-mcp',
-  // Audience of the FIRST-hop token the BFF mints (PingOne, 1st-party). The
-  // agent exchanges it — with its Google OIDC identity as the actor, at the
-  // TokenExchange-AS — for the MCP-facing token (aud=skypath-flights-mcp).
+  // Hop 1 (this BFF, at PingOne): person access token → agent_token, aud
+  // skypath-agent, scope skypath:agent. Hop 2 (the agent, also at PingOne)
+  // exchanges that — with its Google OIDC identity as the 3rd-party actor —
+  // for the MCP-facing token (aud=skypath-mcp-server). Separate client and
+  // scope per hop, so each token carries its own audience.
   AGENT_TOKEN_AUDIENCE = 'skypath-agent',
-  MCP_SCOPE = 'skypath:flights skypath:book',
+  AGENT_SCOPE = 'skypath:agent',
   GOOGLE_APPLICATION_CREDENTIALS_JSON, // GCP SA key (JSON) for the Agent Engine API
 } = process.env;
 
@@ -49,7 +50,7 @@ const PINGONE_API_BASE = 'https://api.pingone.com/v1';
 
 // ─── Embedded agent (Vertex AI Agent Engine BFF) ─────────────────────────────
 // The browser never talks to Google. The app holds the person token in
-// session, exchanges it for an agent token (RFC 8693, aud=skypath-flights-mcp,
+// session, exchanges it for an agent token (RFC 8693, aud=skypath-agent,
 // act.sub = this app's exchange identity), creates the Vertex session with
 // that token in state, and pipes streamQuery NDJSON to the browser as AG-UI
 // SSE. Pattern: NotFlux notflux-app/backend/src/server.ts.
@@ -85,8 +86,8 @@ async function getGoogleBearer() {
 }
 
 // RFC 8693: person access token → agent token for the Flights MCP.
-// aud = skypath-flights-mcp; the MCP server requires act (delegation
-// attestation) — PingOne stamps act.sub from the exchange client's policy.
+// aud = skypath-agent; the agent re-exchanges it for the MCP-facing token,
+// whose act.sub the MCP server checks against its allowlist.
 let _agentTokenCache = { key: null, token: null, expires: 0 };
 async function exchangeForAgentToken(personToken) {
   const now = Date.now();
@@ -106,7 +107,7 @@ async function exchangeForAgentToken(personToken) {
       subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
       requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
       audience: AGENT_TOKEN_AUDIENCE,
-      scope: MCP_SCOPE,
+      scope: AGENT_SCOPE,
     }),
     signal: AbortSignal.timeout(10000),
   });
