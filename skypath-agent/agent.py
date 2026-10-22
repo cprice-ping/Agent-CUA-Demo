@@ -80,7 +80,7 @@ _ACTOR_TOKEN_AUDIENCE = os.environ.get('ACTOR_TOKEN_AUDIENCE', _TOKEN_ENDPOINT)
 SEND_ACTOR_TOKEN = os.environ.get('SEND_ACTOR_TOKEN', 'true').lower() in ('1', 'true', 'yes')
 
 _SUBJECT_TOKEN_TYPE = os.environ.get(
-    'SUBJECT_TOKEN_TYPE', 'urn:ietf:params:oauth:token-type:access_token'
+    'SUBJECT_TOKEN_TYPE', 'urn:ietf:params:oauth:token-type:jwt'
 )
 # PingOne 3rd-party exchange requires the actor assertion type `jwt`.
 _ACTOR_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:jwt'

@@ -105,8 +105,10 @@ async function exchangeForAgentToken(personToken) {
     body: new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: personToken,
-      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
-      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      // PingOne's TE endpoint only accepts JWT-typed inputs — the person's
+      // sign-in access token is a JWT (DaVinci-minted), so declare it as such.
+      subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:jwt',
       audience: AGENT_TOKEN_AUDIENCE,
       scope: AGENT_SCOPE,
     }),
