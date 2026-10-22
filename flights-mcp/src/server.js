@@ -394,6 +394,9 @@ app.all(MCP_ENDPOINT, async (req, res) => {
     ? { identity: { sub: 'dev-anonymous', actSub: 'dev-bypass', scopes: ['skypath:mcp:flights'], clientId: 'dev' }, token: null }
     : await validateBearer(req);
   if (verdict.status) {
+    // Log why the bearer was rejected — silent 401s made the agent-path
+    // failures undiagnosable (values only, never the token itself).
+    console.warn(`[Auth] 401: ${verdict.body?.message ?? 'unknown'}`);
     res.status(verdict.status).set(verdict.headers).json(verdict.body);
     return;
   }
