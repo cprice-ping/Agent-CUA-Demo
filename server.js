@@ -456,9 +456,37 @@ app.get('/callback', async (req, res) => {
   }
 });
 
-// Logout
-app.get('/logout', (req, res) => {
-  req.session.destroy(() => res.redirect('/'));
+// Logout — RP-initiated signout: destroy the local session AND end the
+// PingOne SSO session at the AS (otherwise the next /login silently
+// re-authenticates off the surviving SSO cookie). Per OIDC Session
+// Management, send id_token_hint to identify the session and
+// post_logout_redirect_uri to come back here (registered on the OIDC app).
+app.get('/logout', async (req, res) => {
+  let signoutUrl = null;
+  try {
+    const client = await getOidcClient();
+    const endSession = client.issuer.end_session_endpoint;
+    const idToken = req.session?.tokens?.id_token;
+    if (endSession) {
+      const target = new URL(endSession);
+      if (idToken) target.searchParams.set('id_token_hint', idToken);
+      target.searchParams.set('post_logout_redirect_uri', `${baseUrl()}/signed-out`);
+      signoutUrl = target.toString();
+    }
+  } catch (err) {
+    console.error('[Logout] signout URL build failed:', err.message);
+  }
+
+  req.session.destroy(() => {
+    // Fall back to a local-only signout when the AS advertises no
+    // end_session_endpoint — better to sign out locally than not at all.
+    res.redirect(signoutUrl || '/');
+  });
+});
+
+// Landing page after the PingOne signoff redirect (no session — the point).
+app.get('/signed-out', (_req, res) => {
+  res.redirect('/?signed-out=1');
 });
 
 // Current user API (used by flights.html)

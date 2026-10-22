@@ -102,6 +102,13 @@
       msg.textContent = messages[error] || 'We couldn’t complete sign-in. Please try again.';
       banner.hidden = false;
       banner.focus();
+    } else if (params.get('signed-out')) {
+      const banner = document.getElementById('error-banner');
+      const msg = document.getElementById('error-message');
+      banner.classList.add('info-banner');
+      msg.textContent = 'You’ve been signed out — your PingOne session has ended. Sign in again whenever you’re ready.';
+      banner.hidden = false;
+      banner.focus();
     }
   </script>
 </body>

@@ -181,6 +181,12 @@ a  { color: inherit; text-decoration: none; }
   font-size: .9rem;
   font-weight: 500;
 }
+/* Informational variant (e.g. post-signout confirmation) — same layout, calm colors */
+.error-banner.info-banner {
+  background: var(--sky-light);
+  border-left-color: var(--sky);
+  color: var(--navy);
+}
 .error-banner:focus-visible {
   outline: 3px solid var(--sky);
   outline-offset: -3px;
