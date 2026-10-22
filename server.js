@@ -29,11 +29,11 @@ const {
   AGENT_REGION = 'us-west1',
   EXCHANGE_CLIENT_ID,
   EXCHANGE_CLIENT_SECRET,
-  // Hop 1 (this BFF, at PingOne): person access token → agent_token, aud
-  // skypath-agent, scope skypath:agent. Hop 2 (the agent, also at PingOne)
-  // exchanges that — with its Google OIDC identity as the 3rd-party actor —
-  // for the MCP-facing token (aud=skypath-mcp-server). Separate client and
-  // scope per hop, so each token carries its own audience.
+  // Hop 1 (this BFF, at PingOne): person access token → agent_token. NOT an
+  // OBO exchange — the person stays the sub, no act claim. The point is
+  // downscoping: aud=skypath-agent restricts where this token is acceptable,
+  // so the agent can't present it directly to any API — only the hop-2
+  // exchange (which mints the aud=skypath-mcp-server OBO token) will take it.
   AGENT_TOKEN_AUDIENCE = 'skypath-agent',
   AGENT_SCOPE = 'skypath:agent',
   GOOGLE_APPLICATION_CREDENTIALS_JSON, // GCP SA key (JSON) for the Agent Engine API
@@ -891,8 +891,9 @@ app.post('/api/agent/sessions', requireApiAuth, async (req, res) => {
       body: JSON.stringify({
         userId: req.session.user?.sub ?? 'anonymous',
         sessionState: {
-          // Never the raw person token: the agent token carries aud=MCP and
-          // the act claim attesting this app as the acting intermediary.
+          // Never the raw person token: the agent token is a downscoped
+          // (aud=skypath-agent) version of the person's identity — useless
+          // against any API except the hop-2 exchange.
           pingone_authorization: `Bearer ${agentToken}`,
           skypath_user: req.session.user?.sub ?? null,
         },

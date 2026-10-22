@@ -55,9 +55,15 @@ logger = logging.getLogger('skypath-agent')
 #
 #   BFF (already done): person --PingOne RFC 8693 (client #1, scope
 #                       skypath:agent)--> agent_token (aud=skypath-agent)
+#                       — NOT an OBO: same person sub, no act. It's a
+#                       DOWNSCOPE — the agent_token is only acceptable to
+#                       the hop-2 exchange, so the agent can't call any API
+#                       with it directly.
 #   Agent, each turn:   agent_token (subject) + Google OIDC ID token (actor)
 #                          --PingOne RFC 8693 (client #2, scope
 #                          skypath:mcp:flights)--> mcp_token (aud=skypath-mcp-server)
+#                          — THIS is the OBO: sub=person, act.sub=the Google
+#                          actor identity.
 #
 # The Flights MCP server validates the JWT (issuer, audience) and the act.sub
 # allowlist — the actor identity PingOne mapped in from the Trusted Issuer.
