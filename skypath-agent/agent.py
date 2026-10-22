@@ -241,7 +241,7 @@ highlight the best match and offer to book it.
 """.strip()
 
 root_agent = llm_agent.LlmAgent(
-    name='skypath-agent',
+    name='skypath_agent',  # ADK node names must be Python identifiers (no hyphens)
     model=_MODEL,
     description='Travel agent embedded in the SkyPath Airlines demo — searches and books flights on behalf of the signed-in person.',
     sub_agents=[],
