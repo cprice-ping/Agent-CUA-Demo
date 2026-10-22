@@ -107,8 +107,25 @@ async function validateBearer(req) {
     );
   }
   const token = header.slice(7);
+  // Demo visibility: log the token's CLAIMS (never the signature) so the OBO
+  // chain — who the token is for, who acted, for which audience — is visible
+  // in the server logs. jose rejects unknown/failed verification before we
+  // get here, so on failure decode unverified claims for the same snapshot.
+  const logClaims = (claims, note) => {
+    console.log(`[Auth] token claims (${note}):`, JSON.stringify({
+      iss: claims.iss,
+      aud: claims.aud,
+      sub: claims.sub,
+      client_id: claims.client_id,
+      azp: claims.azp,
+      act: claims.act,
+      scope: claims.scope,
+      exp: claims.exp,
+    }));
+  };
   try {
     const { payload } = await jwtVerify(token, await getJwks(), { issuer: ISSUER, audience: MCP_AUDIENCE });
+    logClaims(payload, 'verified');
     if (payload.act && typeof payload.act === 'object' && payload.act.sub) {
       if (!AUTHORIZED_ACTORS.includes(payload.act.sub)) {
         return unauthorized('Bearer error="insufficient_scope"', `Actor "${String(payload.act.sub).slice(0, 40)}" is not an authorized intermediary.`);
@@ -130,6 +147,9 @@ async function validateBearer(req) {
       token,
     };
   } catch (err) {
+    // Claims snapshot of the REJECTED token (unverified decode — diagnostic
+    // only; the token was already refused).
+    try { logClaims(decodeJwt(token), 'REJECTED — unverified'); } catch { /* malformed */ }
     return unauthorized('Bearer error="invalid_token"', `Token validation failed: ${err.message}`);
   }
 }
