@@ -168,13 +168,20 @@
     actions.className = 'agent-hitl-actions';
 
     if (pendingInterrupt.approvalUrl) {
-      const approve = document.createElement('a');
+      const approve = document.createElement('button');
+      approve.type = 'button';
       approve.className = 'btn btn-primary';
-      approve.href = pendingInterrupt.approvalUrl;
       approve.textContent = 'Approve in PingOne';
-      // Same tab: the approval flow needs this session's cookie. Returning
-      // from /agent-approval drops ?agent_approval=<tx> and we resume.
-      approve.addEventListener('click', () => announce('Opening PingOne approval'));
+      approve.addEventListener('click', () => {
+        announce('Opening PingOne approval');
+        // Popup: the AZ flow runs in its own window, the chat stays intact,
+        // and the approval page broadcasts the outcome back (listener below).
+        // Same-tab fallback keeps the session-cookie path working when the
+        // popup is blocked — the return redirect (?agent_approval=) resumes.
+        const win = window.open(pendingInterrupt.approvalUrl, 'skypath-approval',
+          'popup=yes,width=520,height=760,left=' + Math.max(40, (window.screen.width - 520) / 2) + ',top=80');
+        if (!win) window.location.assign(pendingInterrupt.approvalUrl);
+      });
       actions.appendChild(approve);
     } else {
       const missing = document.createElement('span');
@@ -303,8 +310,8 @@
   });
 
   // ── Resume after the PingOne approval redirect ───────────────────────────
-  // /agent-approval returns here with ?agent_approval=<tx> when approved
-  // (or ?agent_denied=<tx> when the person declined in PingOne).
+  // Same-tab fallback: /agent-approval returns here with ?agent_approval=<tx>
+  // when approved (or ?agent_denied=<tx> when the person declined in PingOne).
   const params = new URLSearchParams(window.location.search);
   const approvedTx = params.get('agent_approval');
   const deniedTx = params.get('agent_denied');
@@ -320,6 +327,24 @@
     } else if (deniedTx) {
       addSystemMessage('PingOne approval declined. The booking was not made — the agent will report the refusal on its next retry.');
     }
+  }
+
+  // ── Popup approval outcome ───────────────────────────────────────────────
+  // Primary path: the approval page broadcasts its outcome here, so the chat
+  // (and its transcript) never navigates away.
+  if ('BroadcastChannel' in window) {
+    const approvalChannel = new BroadcastChannel('skypath-agent-approval');
+    approvalChannel.onmessage = (event) => {
+      const { transactionId, approved } = event.data ?? {};
+      if (!transactionId) return;
+      openAgentPanel();
+      if (approved) {
+        addSystemMessage('PingOne approval granted — resuming the booking…');
+        send(null, [{ transaction_id: transactionId, event_type: 'davinci-approval' }]);
+      } else {
+        addSystemMessage('PingOne approval declined. The booking was not made — the agent will report the refusal on its next retry.');
+      }
+    };
   }
 
   // ── Open / close ─────────────────────────────────────────────────────────

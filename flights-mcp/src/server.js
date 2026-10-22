@@ -390,7 +390,7 @@ mcp.registerTool('book_flight', {
         event_type: 'davinci-approval',
         transaction_id: record.transactionId,
         message: `The booking (${flight.flightNumber} ${flight.from}→${flight.to} on ${flight.date}, $${flight.totalPrice}) needs the person's approval in PingOne. Tell the person to open the approval and, once approved, call this tool again with the transaction_id.`,
-        approval_url: `${process.env.APPROVAL_APP_URL ?? 'https://skypath.ping-demos.com'}/flights.html?agent_approval=${record.transactionId}`,
+        approval_url: `${process.env.APPROVAL_APP_URL ?? 'https://skypath.ping-demos.com'}/agent-approval/${record.transactionId}`,
         booking_context: { flightNumber: flight.flightNumber, from: flight.from, to: flight.to, date: flight.date, totalPrice: flight.totalPrice, passengers: flight.passengers },
       }),
     }],

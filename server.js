@@ -853,6 +853,275 @@ app.get('/api/preferences/last', requireApiAuth, (req, res) => {
   res.json({ preferences });
 });
 
+// ─── Agent-booking approval (HITL leg) ───────────────────────────────────────
+// The agent's book_flight creates a pending_approval record in flights-api and
+// returns a challenge whose approval_url lands HERE. This page starts the same
+// AZ machinery the human booking flow uses — request object with
+// purpose: 'agent-booking' + the pending booking context — so the person
+// authorizes the AGENT's booking in PingOne, then the callback marks the
+// flights-api record approved and notifies the chat island (popup
+// BroadcastChannel, or the ?agent_approval= redirect fallback).
+
+// Look up a pending agent booking (the approval interstitial needs the flight
+// facts to show what is being approved). The transaction id is unguessable
+// (SKY<8 hex>) and the record only exists while pending, so this is safe to
+// expose to any signed-in session of this app.
+app.get('/api/agent-approval/:transactionId', requireApiAuth, async (req, res) => {
+  try {
+    const apiRes = await fetch(`${FLIGHTS_API_URL}/api/bookings/${encodeURIComponent(req.params.transactionId)}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!apiRes.ok) return res.status(404).json({ error: 'Unknown or expired approval' });
+    const { booking } = await apiRes.json();
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      booking: {
+        transactionId: booking.transactionId,
+        status: booking.status,
+        createdBy: booking.createdBy,
+        context: booking.context,
+      },
+    });
+  } catch {
+    res.status(502).json({ error: 'Could not reach the flights API' });
+  }
+});
+
+// The interstitial: "your agent made this booking — approve it in PingOne".
+// Server-rendered (no session API surface needed beyond the lookup above);
+// auto-submits the AZ form once the person clicks Continue.
+app.get('/agent-approval/:transactionId', requireApiAuth, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  let booking = null;
+  let error = null;
+  try {
+    const apiRes = await fetch(`${FLIGHTS_API_URL}/api/bookings/${encodeURIComponent(req.params.transactionId)}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (apiRes.ok) ({ booking } = await apiRes.json());
+    else error = apiRes.status === 404 ? 'This approval link is unknown or has expired.' : 'The booking could not be loaded.';
+  } catch {
+    error = 'The booking could not be loaded.';
+  }
+
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ctx = booking?.context ?? {};
+  const facts = booking && booking.status === 'pending_approval' ? `
+    <dl class="facts">
+      <dt>Flight</dt><dd>${esc(ctx.flightId ?? booking.transactionId)}</dd>
+      <dt>Route</dt><dd>${esc(ctx.from ?? '?')} → ${esc(ctx.to ?? '?')}</dd>
+      <dt>Date</dt><dd>${esc(ctx.date ?? '?')}</dd>
+      <dt>Passengers</dt><dd>${esc(ctx.passengers ?? '1')}</dd>
+      ${ctx.totalPrice != null ? `<dt>Total</dt><dd>$${esc(ctx.totalPrice)}</dd>` : ''}
+    </dl>` : '';
+
+  res.send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Agent booking approval</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+ body{font-family:system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#F9FAFB;color:#1B3A6B}
+ .card{background:#fff;border:1.5px solid #E5E7EB;border-radius:12px;box-shadow:0 4px 14px rgba(27,58,107,.08);padding:28px;max-width:400px;margin:16px}
+ h1{font-size:1.15rem;margin:0 0 6px} .sub{font-size:.85rem;color:#4B5563;margin:0 0 16px}
+ .facts{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:.88rem;margin:0 0 18px}
+ .facts dt{color:#4B5563}.facts dd{margin:0;font-weight:600}
+ .err{color:#DC2626;font-size:.9rem}
+ button{width:100%;padding:11px 16px;border:none;border-radius:8px;background:#3B82F6;color:#fff;font-size:.95rem;font-weight:600;cursor:pointer}
+ button:hover{background:#2563EB} button:disabled{opacity:.6;cursor:wait}
+ .note{font-size:.75rem;color:#4B5563;margin:12px 0 0}
+</style></head>
+<body><div class="card">
+ <h1>Your agent made a booking</h1>
+ <p class="sub">SkyPath Agent requested this flight on your behalf. Approving opens PingOne to authorize it.</p>
+ ${error ? `<p class="err">${esc(error)}</p>` : ''}
+ ${facts}
+ ${booking && booking.status === 'pending_approval' ? `
+   <button id="go" type="button">Continue to PingOne…</button>
+   <p class="note">If nothing opens, allow popups for this site — the approval runs in a separate window.</p>
+   <script>
+     document.getElementById('go').addEventListener('click', async function () {
+       const btn = this;
+       btn.disabled = true; btn.textContent = 'Starting…';
+       try {
+         const resp = await fetch('/api/agent-approval/${esc(req.params.transactionId)}/initiate', { method: 'POST' });
+         if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || 'initiate failed');
+         const { authUrl, params } = await resp.json();
+         const form = document.createElement('form');
+         form.method = 'POST'; form.action = authUrl;
+         Object.entries(params).forEach(([k, v]) => {
+           const input = document.createElement('input');
+           input.type = 'hidden'; input.name = k; input.value = v;
+           form.appendChild(input);
+         });
+         document.body.appendChild(form);
+         form.submit();
+       } catch (err) {
+         btn.disabled = false; btn.textContent = 'Continue to PingOne…';
+         const p = document.createElement('p'); p.className = 'err'; p.textContent = 'Could not start the approval — try again.';
+         btn.after(p);
+       }
+     });
+   </script>` : ''}
+</div></body></html>`);
+});
+
+// Start the AZ transaction for the agent's pending booking (mirrors
+// /api/preferences/initiate: same booking client, purpose: 'agent-booking').
+app.post('/api/agent-approval/:transactionId/initiate', requireApiAuth, async (req, res) => {
+  if (!PINGONE_BOOKING_CLIENT_ID) {
+    return res.status(503).json({ error: 'Booking authorization is not configured' });
+  }
+
+  let booking;
+  try {
+    const apiRes = await fetch(`${FLIGHTS_API_URL}/api/bookings/${encodeURIComponent(req.params.transactionId)}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!apiRes.ok) return res.status(404).json({ error: 'Unknown or expired approval' });
+    ({ booking } = await apiRes.json());
+  } catch {
+    return res.status(502).json({ error: 'Could not reach the flights API' });
+  }
+  if (booking.status !== 'pending_approval') {
+    return res.status(409).json({ error: `booking is ${booking.status}, not pending approval` });
+  }
+
+  try {
+    const client = await getBookingOidcClient();
+    const codeVerifier  = generators.codeVerifier();
+    const codeChallenge = generators.codeChallenge(codeVerifier);
+    const state         = generators.state();
+
+    const approvalRedirectUri = `${baseUrl()}/agent-approval-callback`;
+    req.session.agentApprovalCodeVerifier = codeVerifier;
+    req.session.agentApprovalState        = state;
+    req.session.agentApprovalRedirectUri  = approvalRedirectUri;
+    req.session.agentApprovalTx           = booking.transactionId;
+    req.session.pendingAgentBooking       = booking.context;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const requestObject = {
+      response_type: 'code',
+      client_id: PINGONE_BOOKING_CLIENT_ID,
+      redirect_uri: approvalRedirectUri,
+      scope: 'openid profile',
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      iat: nowSec,
+      exp: nowSec + 600,
+      purpose: 'agent-booking',
+      booking: booking.context,
+      ...(req.session.tokens?.access_token && {
+        on_behalf_of_token: req.session.tokens.access_token,
+      }),
+    };
+
+    const requestJwt = await client.requestObject(requestObject, {
+      sign: PINGONE_BOOKING_CLIENT_SECRET ? 'HS256' : 'none',
+    });
+
+    console.log('[Agent Approval] transaction started:', booking.transactionId);
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      authUrl: authorizeEndpoint(),
+      params: {
+        response_type: 'code', client_id: PINGONE_BOOKING_CLIENT_ID,
+        redirect_uri: approvalRedirectUri, scope: 'openid profile', state,
+        code_challenge: codeChallenge, code_challenge_method: 'S256',
+        request: requestJwt,
+      },
+    });
+  } catch (err) {
+    console.error('[Agent Approval] initiate failed:', err.message);
+    res.status(500).json({ error: 'Could not start the approval' });
+  }
+});
+
+// Step 2: PingOne redirects back after the person's decision. Approve or deny
+// the flights-api record, then close the popup (BroadcastChannel to the chat
+// island) or redirect back to the flights page (same-tab fallback).
+function agentApprovalClosePage(transactionId, approved, reason) {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Approval ${approved ? 'granted' : 'declined'}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#F9FAFB;color:#1B3A6B}
+.card{text-align:center;padding:32px;background:#fff;border:1.5px solid #E5E7EB;border-radius:12px;max-width:380px}
+h1{font-size:1.2rem;margin:0 0 8px}p{color:#4B5563;font-size:.9rem;margin:0 0 16px}
+a{color:#3B82F6}</style></head>
+<body><div class="card"><h1>${approved ? '✓ Booking approved' : '✕ Booking declined'}</h1>
+<p>${reason ?? (approved ? 'Your agent can now confirm this booking.' : 'The pending booking was not made.')}</p>
+<p style="font-size:.8rem">You can close this window.</p>
+<script>
+(function(){
+  try {
+    const ch = new BroadcastChannel('skypath-agent-approval');
+    ch.postMessage({ transactionId: ${JSON.stringify(transactionId)}, approved: ${approved ? 'true' : 'false'} });
+    setTimeout(function(){ try { ch.close(); } catch {} }, 250);
+  } catch {}
+  setTimeout(function(){ try { window.close(); } catch {} }, 400);
+  // Popup-close can be blocked; give an escape hatch back to the app.
+  setTimeout(function(){ window.location.href = '/flights.html?' + ${approved ? `'agent_approval=' + ${JSON.stringify(transactionId)}` : `'agent_denied=' + ${JSON.stringify(transactionId)}`}; }, 1500);
+})();
+</script></div></body></html>`;
+}
+
+app.get('/agent-approval-callback', async (req, res) => {
+  const clearAgentApprovalTransaction = () => {
+    delete req.session.agentApprovalCodeVerifier;
+    delete req.session.agentApprovalState;
+    delete req.session.agentApprovalRedirectUri;
+    delete req.session.agentApprovalTx;
+    delete req.session.pendingAgentBooking;
+  };
+
+  let transactionId = req.session?.agentApprovalTx ?? null;
+  try {
+    if (!req.session?.user) throw new Error('Approval callback requires an authenticated session');
+    const { agentApprovalRedirectUri, agentApprovalCodeVerifier, agentApprovalState } = req.session;
+    const params = (() => {
+      const client = _bookingOidcClient;
+      return client ? client.callbackParams(req) : { state: req.query.state, code: req.query.code, error: req.query.error };
+    })();
+    if (!agentApprovalRedirectUri || !agentApprovalCodeVerifier || !agentApprovalState || !transactionId
+      || !params.state || params.state !== agentApprovalState) {
+      throw new Error('Invalid or expired approval transaction');
+    }
+
+    const denied = params.error === 'access_denied';
+    if (params.error && !denied) throw new Error(`authorization failed: ${params.error}`);
+
+    const client = await getBookingOidcClient();
+    await client.callback(agentApprovalRedirectUri, params, {
+      code_verifier: agentApprovalCodeVerifier, state: agentApprovalState,
+    });
+
+    // The person completed the AZ flow — mark the flights-api record.
+    const action = denied ? 'deny' : 'approve';
+    const apiRes = await fetch(`${FLIGHTS_API_URL}/api/bookings/${encodeURIComponent(transactionId)}/${action}`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!apiRes.ok) throw new Error(`flights-api ${action} failed (${apiRes.status})`);
+
+    clearAgentApprovalTransaction();
+    console.log(`[Agent Approval] ${transactionId} → ${action}d`);
+    res.set('Cache-Control', 'no-store');
+    res.send(agentApprovalClosePage(transactionId, !denied,
+      denied ? 'The pending booking was declined and will not be made.' : undefined));
+  } catch (err) {
+    clearAgentApprovalTransaction();
+    console.error('[Agent Approval Callback]', err.message);
+    // Unknown/expired/broken transaction: close quietly with denied semantics
+    // only when we know the transaction id; otherwise send the person home.
+    if (transactionId) {
+      res.status(400).set('Content-Type', 'text/html')
+        .send(agentApprovalClosePage(transactionId, false, 'The approval could not be completed — the agent cannot confirm this booking.'));
+    } else {
+      res.redirect('/flights.html?book_error=auth_failed');
+    }
+  }
+});
+
 // ─── Agent BFF (Vertex AI Agent Engine) ──────────────────────────────────────
 
 // Session status for the chat island: whether the agent path is configured.
