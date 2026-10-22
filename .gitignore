@@ -5,3 +5,4 @@ node_modules/
 
 # Live secret manifests stay out of git; values are managed with kubectl
 k8s/secret*.yaml
+__pycache__/
