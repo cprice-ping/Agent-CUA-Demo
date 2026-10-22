@@ -17,6 +17,7 @@
     <div class="navbar-actions">
       <span class="user-greeting" id="user-greeting">Welcome</span>
       <a id="myaccount-link" class="btn btn-outline-white" href="#" target="_blank" rel="noopener" hidden>My Account</a>
+      <button type="button" id="agent-chat-toggle" class="btn btn-outline-white" aria-expanded="false" aria-controls="agent-chat-panel">Ask SkyPath Agent</button>
       <button type="button" id="prefs-toggle" class="btn btn-outline-white" aria-expanded="false" aria-controls="prefs-panel">Agent Preferences</button>
       <a href="/logout" class="btn btn-outline-white">Sign Out</a>
     </div>
@@ -262,12 +263,42 @@
 
   </main>
 
+  <!-- ── Agent chat — docked island, AG-UI over SSE (P4) ────────────────── -->
+  <div class="agent-chat-dock" id="agent-chat-panel" hidden>
+    <div class="agent-chat-card">
+      <div class="agent-chat-head">
+        <div>
+          <div class="agent-chat-title">SkyPath Agent</div>
+          <div class="agent-chat-status">
+            <span class="agent-chat-dot" aria-hidden="true"></span>
+            <span id="agent-chat-status">connecting…</span>
+            <span class="agent-chat-badge" id="agent-chat-badge" title="Delegation: person → agent → MCP, each hop its own token">OBO chain</span>
+          </div>
+        </div>
+        <button type="button" class="agent-chat-close" id="agent-chat-close" aria-label="Close agent chat">×</button>
+      </div>
+      <div class="agent-chat-log" id="agent-chat-log" aria-live="polite">
+        <div class="agent-msg agent-msg-agent">
+          <div class="agent-bubble agent-bubble-agent">Hi! I can search flights and book one for you — every booking goes through your PingOne approval first. Where would you like to go?</div>
+        </div>
+      </div>
+      <form class="agent-chat-form" id="agent-chat-form">
+        <label class="sr-only" for="agent-chat-input">Message the SkyPath agent</label>
+        <input type="text" id="agent-chat-input" class="agent-chat-input" placeholder="Ask about flights…" autocomplete="off" maxlength="2000">
+        <button type="submit" class="btn btn-primary agent-chat-send" aria-label="Send">➤</button>
+      </form>
+      <p class="agent-chat-footnote" id="agent-chat-footnote">Bookings the agent makes are <strong>always</strong> approved by you in PingOne first.</p>
+    </div>
+  </div>
+  <p class="sr-only" id="agent-chat-sr" aria-live="assertive"></p>
+
   <!-- ── Footer ─────────────────────────────────────────────────────────── -->
   <footer class="footer">
     <p>© 2026 SkyPath Airlines &nbsp;·&nbsp; Booking authorization powered by <strong>PingOne</strong></p>
   </footer>
 
   <script src="/js/flight-engine.js"></script>
+  <script src="/js/agent-chat.js"></script>
 
   <script>
     // ── Flight engine (single source of truth, shared with the server) ────
