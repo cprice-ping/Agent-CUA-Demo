@@ -6,6 +6,7 @@ const session = require('express-session');
 const { Issuer, generators } = require('openid-client');
 const crypto = require('crypto');
 const path = require('path');
+const { Readable } = require('node:stream');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -935,7 +936,11 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
 
     let buffer = '';
     const emittedInterrupts = new Set();
-    upstream.body.on('data', (chunk) => {
+    // upstream.body is a web ReadableStream (undici fetch), not a Node
+    // stream — consume it as an async iterable and use Readable.fromWeb to
+    // bridge the few Node-stream behaviors we need (destroy on client close).
+    const upstreamStream = Readable.fromWeb(upstream.body);
+    upstreamStream.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
       let idx;
       while ((idx = buffer.indexOf('\n')) >= 0) {
@@ -974,13 +979,13 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
         }
       }
     });
-    upstream.body.on('end', () => {
+    upstreamStream.on('end', () => {
       if (!res.writableEnded && emittedInterrupts.size === 0) {
         sse('run_finished', { runId: sessionId, outcome: { type: 'success' } });
       }
       res.end();
     });
-    upstream.body.on('error', (err) => {
+    upstreamStream.on('error', (err) => {
       console.error('[Agent Chat] stream error:', err.message);
       if (!res.writableEnded) {
         sse('run_error', { runId: sessionId, message: 'The agent stream failed' });
@@ -988,7 +993,7 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
       }
     });
     req.on('close', () => {
-      try { upstream.body.destroy(); } catch { /* already gone */ }
+      try { upstreamStream.destroy(); } catch { /* already gone */ }
     });
   } catch (err) {
     console.error('[Agent Chat]', err.message);
