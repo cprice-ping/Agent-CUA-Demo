@@ -107,9 +107,11 @@ def main() -> None:
         resource = args.update
         if resource.isdigit():
             resource = f'projects/{PROJECT_ID}/locations/{LOCATION}/reasoningEngines/{resource}'
-        engine = AgentEngine.get(resource)
+        # This SDK version has no AgentEngine.get — the constructor takes the
+        # resource name (NotFlux deploy pattern).
+        engine = AgentEngine(resource)
         engine.update(requirements=REQUIREMENTS, extra_packages=['agent.py'], env_vars=env)
-        print('Updated engine:', engine.name)
+        print('Updated engine:', engine.resource_name if hasattr(engine, 'resource_name') else engine.name)
     else:
         parser.print_help()
 
