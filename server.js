@@ -239,7 +239,7 @@ function bookingRejectionReason(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return 'missing or malformed bookingContext body';
   const { from, to, date, passengers, flightId } = input;
   if (from !== undefined && to !== undefined) {
-    return `rejected by flights-api (from=${String(from).slice(0, 8)} to=${String(to).slice(0, 8)} date=${String(date).slice(0, 12)} pax=${String(passengers).slice(0, 6)} flightId="${String(flightId).slice(0, 16)}")`;
+    return `rejected by flights-api at ${FLIGHTS_API_URL} (from=${String(from).slice(0, 8)} to=${String(to).slice(0, 8)} date=${String(date).slice(0, 12)} pax=${String(passengers).slice(0, 6)} flightId="${String(flightId).slice(0, 16)}")`;
   }
   return 'malformed bookingContext';
 }
