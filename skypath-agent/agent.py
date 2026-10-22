@@ -171,7 +171,28 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
     mcp_token = result['access_token']
     expires_in = int(result.get('expires_in', 3600))
     _mcp_token_cache[agent_token] = (mcp_token, now + expires_in - 30)
-    logger.info('exchange_for_mcp_token: ok (aud=%s, actor=%s)', _MCP_AUDIENCE, SEND_ACTOR_TOKEN)
+    # Report what was ACTUALLY minted, not what we asked for: decode the
+    # token's claims (signature never leaves this process) so a minted
+    # token missing aud/act is caught here instead of failing later at the
+    # MCP server with a bare 401. Opaque tokens (non-JWT) log as opaque.
+    try:
+        payload_b64 = mcp_token.split('.')[1]
+        payload_b64 += '=' * (-len(payload_b64) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64))
+        logger.info(
+            'exchange_for_mcp_token: minted claims aud=%s sub=%.12s… act.sub=%.24s scope=%s iss=%s',
+            claims.get('aud'), str(claims.get('sub')), str((claims.get('act') or {}).get('sub')),
+            claims.get('scope'), claims.get('iss'),
+        )
+        if claims.get('aud') != _MCP_AUDIENCE:
+            logger.warning(
+                'exchange_for_mcp_token: minted token aud=%r != requested %r — the MCP server will reject it',
+                claims.get('aud'), _MCP_AUDIENCE,
+            )
+        if not (claims.get('act') or {}).get('sub'):
+            logger.warning('exchange_for_mcp_token: minted token carries NO act claim — not an OBO token')
+    except Exception:  # noqa: BLE001 — opaque token or decode failure: still usable, just not introspectable here
+        logger.info('exchange_for_mcp_token: minted token is opaque (not a decodable JWT), len=%d', len(mcp_token))
     return mcp_token
 
 
