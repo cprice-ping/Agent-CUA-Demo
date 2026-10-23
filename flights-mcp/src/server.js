@@ -188,7 +188,7 @@ async function getWorkerToken() {
 }
 
 // Booking decision. Returns { allowed: true } or { allowed: false, reason }.
-async function checkBookingPolicy(identity, flight, personToken) {
+async function checkBookingPolicy(identity, flight, personToken, toolName) {
   if (process.env.PREFS_DEV_ALLOW_ALL === 'true') {
     return { allowed: true };
   }
@@ -210,6 +210,10 @@ async function checkBookingPolicy(identity, flight, personToken) {
           totalPrice: flight.totalPrice,
           passengers: flight.passengers,
         }),
+        // Which MCP tool the agent invoked — lets the policy branch per tool
+        // (e.g. search_flights free, book_flight gated) without token-shape
+        // heuristics.
+        'Request.ToolName': toolName,
       },
       userContext: { user: { id: identity.sub } },
     };
@@ -369,7 +373,7 @@ mcp.registerTool('book_flight', {
   }
 
   // First call: policy gate (agentPreferences), then create pending booking
-  const policy = await checkBookingPolicy(identity, flight, currentToken());
+  const policy = await checkBookingPolicy(identity, flight, currentToken(), 'book_flight');
   if (!policy.allowed) return toolError(`Booking refused by the person's agent preferences: ${policy.reason}`);
 
   const create = await api('/api/bookings', {
