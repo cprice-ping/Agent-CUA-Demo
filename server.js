@@ -1240,6 +1240,8 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
     sse('run_started', { runId: sessionId, threadId: sessionId });
 
     let buffer = '';
+    let turnText = '';               // accumulated assistant text this turn
+    let rawLines = '';               // accumulated raw NDJSON lines (HITL scan)
     const emittedInterrupts = new Set();
     // upstream.body is a web ReadableStream (undici fetch), not a Node
     // stream — consume it as an async iterable and use Readable.fromWeb to
@@ -1255,7 +1257,10 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
         let evt;
         try { evt = JSON.parse(line.replace(/^data:\s*/, '')); } catch { continue; }
         const text = evt?.content?.parts?.map(p => p.text).filter(Boolean).join('') ?? '';
-        const fnResponse = findHitlChallenge(evt);
+        if (text) turnText += text;
+        rawLines += line + '\n';
+        const fnResponse = findHitlChallenge(evt) ?? (turnText.includes('hitl_required')
+          ? findHitlChallenge(turnText) : null);
         if (fnResponse) {
           const tid = fnResponse.transaction_id ?? fnResponse.transactionId ?? fnResponse.id ?? 'hitl';
           if (!emittedInterrupts.has(tid)) {
@@ -1285,8 +1290,36 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
       }
     });
     upstreamStream.on('end', () => {
+      // Last-chance HITL scan: the model often streams the challenge JSON in
+      // word-sized text chunks, so 'hitl_required' can straddle chunk
+      // boundaries and no single event contains it. Scan the full turn text
+      // and the raw event stream once everything has arrived.
       if (!res.writableEnded && emittedInterrupts.size === 0) {
-        sse('run_finished', { runId: sessionId, outcome: { type: 'success' } });
+        const late = findHitlChallenge(turnText) ?? findHitlChallenge(rawLines);
+        if (late) {
+          const tid = late.transaction_id ?? late.transactionId ?? late.id ?? 'hitl';
+          emittedInterrupts.add(tid);
+          sse('run_finished', {
+            runId: sessionId,
+            outcome: {
+              type: 'interrupt',
+              interrupts: [{
+                id: tid,
+                reason: 'input_required',
+                message: late.message ?? 'Approval required',
+                responseSchema: { transaction_id: { type: 'string' } },
+                metadata: {
+                  event_type: late.event_type ?? 'davinci-approval',
+                  transaction_id: tid,
+                  approval_url: late.approval_url,
+                  booking_context: late.booking_context,
+                },
+              }],
+            },
+          });
+        } else {
+          sse('run_finished', { runId: sessionId, outcome: { type: 'success' } });
+        }
       }
       res.end();
     });
@@ -1314,9 +1347,16 @@ function findHitlChallenge(value, depth = 0) {
   if (depth > 8 || value == null) return null;
   if (typeof value === 'string') {
     if (!value.includes('hitl_required')) return null;
+    // The model may wrap the challenge in a fenced code block with prose
+    // around it — extract the fence, then the outermost braces, before
+    // parsing (a bare JSON.parse on prose-prefixed text always fails).
+    const fence = value.match(/```(?:json)?\s*([\s\S]*?)```/);
+    let candidate = fence ? fence[1] : value;
+    const braceStart = candidate.indexOf('{');
+    const braceEnd = candidate.lastIndexOf('}');
+    if (braceStart >= 0 && braceEnd > braceStart) candidate = candidate.slice(braceStart, braceEnd + 1);
     try {
-      const cleaned = value.replace(/^```(?:json)?\s*|\s*```$/g, '');
-      return findHitlChallenge(JSON.parse(cleaned), depth + 1);
+      return findHitlChallenge(JSON.parse(candidate), depth + 1);
     } catch { return null; }
   }
   if (typeof value !== 'object') return null;
