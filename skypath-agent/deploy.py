@@ -55,7 +55,7 @@ ENGINE_ENV = {
     'MCP_EXCHANGE_CLIENT_SECRET': os.environ.get('MCP_EXCHANGE_CLIENT_SECRET', ''),
     'MCP_URL': 'https://flights-mcp.ping-demos.com/mcp',
     'MCP_AUDIENCE': 'skypath-mcp-server',
-    'MCP_SCOPE': 'skypath:mcp:flights skypath:mcp:tool:book_flight',
+    'MCP_SCOPE': 'skypath:mcp:flights',
     'AGENT_MODEL': os.environ.get('AGENT_MODEL', 'gemini-2.5-flash'),
 }
 

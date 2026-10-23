@@ -87,9 +87,7 @@ function currentToken() {
 
 // ─── Identity validation ─────────────────────────────────────────────────────
 
-const VALID_SCOPES = new Set(['skypath:mcp:flights', 'skypath:mcp:tool:book_flight', 'openid']);
-// Booking is the one gated action: the token must carry the tool scope.
-const BOOK_TOOL_SCOPE = 'skypath:mcp:tool:book_flight';
+const VALID_SCOPES = new Set(['skypath:mcp:flights', 'openid']);
 
 function unauthorized(wwwAuthenticate, message) {
   return {
@@ -363,24 +361,6 @@ mcp.registerTool('book_flight', {
   const identity = currentIdentity();
   if (!identity) return toolError('identity context missing');
 
-  // Tool-level authorization: booking requires the dedicated tool scope. A
-  // token that only carries skypath:mcp:flights can search and browse but
-  // cannot book — the agent is told exactly which scope is missing so it can
-  // surface the limitation (or the exchange can be re-run with the scope).
-  if (!identity.scopes.includes(BOOK_TOOL_SCOPE)) {
-    return {
-      isError: true,
-      content: [{
-        type: 'text',
-        text: JSON.stringify({
-          error: 'insufficient_scope',
-          required_scope: BOOK_TOOL_SCOPE,
-          message: `Booking requires the "${BOOK_TOOL_SCOPE}" scope, which the current token does not carry. The person has not authorized this agent to book flights — do not retry; tell the person they can grant booking permission via the agent's exchange configuration or their agent preferences.`,
-        }),
-      }],
-    };
-  }
-
   // Resolve the flight first (also validates it exists for these coordinates)
   const qs = new URLSearchParams({ from: origin, to: destination, date, passengers: String(passengers ?? 1) });
   const lookup = await api(`/api/flights/${encodeURIComponent(flight_id)}?${qs}`);
@@ -445,7 +425,7 @@ app.get('/.well-known/oauth-protected-resource', (_req, res) => {
   res.json({
     resource: PUBLIC_URL,
     authorization_servers: [ISSUER],
-    scopes_supported: ['skypath:mcp:flights', 'skypath:mcp:tool:book_flight'],
+    scopes_supported: ['skypath:mcp:flights'],
     bearer_methods_supported: ['header'],
   });
 });

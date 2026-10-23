@@ -76,7 +76,7 @@ _EXCHANGE_CLIENT_ID = os.environ.get('MCP_EXCHANGE_CLIENT_ID', '')
 _EXCHANGE_CLIENT_SECRET = os.environ.get('MCP_EXCHANGE_CLIENT_SECRET', '')
 _MCP_URL = os.environ.get('MCP_URL', 'https://flights-mcp.ping-demos.com/mcp')
 _MCP_AUDIENCE = os.environ.get('MCP_AUDIENCE', 'skypath-mcp-server')
-_MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:mcp:flights skypath:mcp:tool:book_flight')
+_MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:mcp:flights')
 _MODEL = os.environ.get('AGENT_MODEL', 'gemini-2.5-flash')
 
 # Actor assertion: the engine's own Google identity. The metadata server
