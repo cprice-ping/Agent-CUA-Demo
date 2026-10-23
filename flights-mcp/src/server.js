@@ -215,7 +215,13 @@ async function checkBookingPolicy(identity, flight, personToken, toolName) {
         // heuristics.
         'Request.ToolName': toolName,
       },
-      userContext: { user: { id: identity.sub } },
+      userContext: {
+        // environment.id is optional per the decision-request doc, but P1AZ's
+        // user resolution needs the right environment — omitting it risks the
+        // policy's user lookup (agentPreferences) not resolving.
+        environment: PINGONE_ENV_ID ? { id: PINGONE_ENV_ID } : undefined,
+        user: { id: identity.sub },
+      },
     };
     // Policy tuning: log the exact PDP request + response so the AZ policy
     // author can see the values arriving. The token payload includes the
