@@ -1282,13 +1282,23 @@ app.get('/agent-consent-callback', async (req, res) => {
     if (params.error && !denied) throw new Error(`authorization failed: ${params.error}`);
 
     const client = await getBookingOidcClient();
-    await client.callback(agentConsentRedirectUri, params, {
+    const grant = await client.callback(agentConsentRedirectUri, params, {
       code_verifier: agentConsentCodeVerifier, state: agentConsentState,
     });
+    // The person re-authenticated and came back with a NEW token set whose
+    // access token holds the consented scope — this is Token 1 for the
+    // relay: the exchanges request it forward, and PingOne's PEL includes
+    // the new grant in the mints. Keep it as the LIVE person token (the
+    // chat resume cache-busts the agent token off it). Declined → the
+    // original token set stands.
+    if (!denied && grant?.access_token) {
+      req.session.tokens = buildTokenSnapshot(grant);
+      console.log('[Agent Consent] new person token stored (scopes:',
+        String(decodeJwtPayload(grant.access_token).scope ?? '(opaque)'), ')');
+    }
     // NOTE: unlike the approval callback there is NO flights-api call here —
     // consent grants a capability, not a booking. The chat resume (granted →
-    // fresh agent token + combined scope PATCHed into session state) does the
-    // rest.
+    // fresh agent token off the new person token) does the rest.
 
     clearAgentConsentTransaction();
     console.log('[Agent Consent] →', denied ? 'declined' : 'granted');

@@ -81,11 +81,13 @@ _EXCHANGE_CLIENT_ID = os.environ.get('MCP_EXCHANGE_CLIENT_ID', '')
 _EXCHANGE_CLIENT_SECRET = os.environ.get('MCP_EXCHANGE_CLIENT_SECRET', '')
 _MCP_URL = os.environ.get('MCP_URL', 'https://skypath-mcp.ping-demos.com/mcp')
 _MCP_AUDIENCE = os.environ.get('MCP_AUDIENCE', 'skypath-mcp-server')
-# The agent ALWAYS requests both scopes on the hop-2 exchange. It never
-# decides scope: PingOne clamps the mint to what the person holds/consented
-# (PEL) — an agent requesting skypath:mcp:book_flight without a consent grant
-# gets a token without it, not an error. The consent popup (BFF-side) is what
-# creates the PEL grant; the AS is the only place a scope enters the chain.
+# This hop's own scope list — the minimum the demo needs. The exchange
+# RELAYS the subject token's scopes on top of these (see
+# _exchange_for_mcp_token): a scope granted mid-session rides Token 1 →
+# hop 1 → hop 2 without code changes. PingOne clamps every mint to what
+# the person holds/consented (PEL) — the AS is the only place a scope
+# enters the chain; an agent requesting more than consented gets a
+# narrower token, not an escalation.
 _MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:mcp:flights skypath:mcp:book_flight')
 _MODEL = os.environ.get('AGENT_MODEL', 'gemini-2.5-flash')
 
@@ -141,13 +143,26 @@ def _fetch_google_identity_token() -> Optional[str]:
         return None
 
 
+def _decode_jwt_scopes(token: str) -> list[str]:
+    """Scopes carried by a JWT access token (empty for opaque tokens)."""
+    try:
+        payload_b64 = token.split('.')[1]
+        payload_b64 += '=' * (-len(payload_b64) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64))
+        return [s for s in str(claims.get('scope', '')).split() if s]
+    except Exception:  # noqa: BLE001 — opaque/malformed: relay nothing extra
+        return []
+
+
 def _exchange_for_mcp_token(agent_token: str) -> str:
     """RFC 8693 at PingOne: agent_token + Google actor → mcp_token.
 
-    The requested scope is constant (base + booking); PingOne clamps the mint
-    to the person's consented scopes (PEL). Keyed by the presented agent
-    token — the BFF cache-busts it after a consent grant, so the fresh
-    exchange picks up the newly granted scope.
+    Scope RELAY: the agent_token's scopes are requested on top of this hop's
+    own (_MCP_SCOPE) — a scope granted mid-session (fresh person OIDC →
+    Token 1 → hop 1) reaches the mint without code changes here. PingOne
+    clamps the mint to the person's consented scopes (PEL). Keyed by the
+    presented agent token — the BFF cache-busts it after a consent grant, so
+    the fresh exchange picks up the newly relayed scopes.
     """
     # Skip the exchange when the cached token still has life (keyed by the
     # presented agent token; sweeps keep the cache bounded).
@@ -165,6 +180,12 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
     basic_cred = base64.b64encode(
         f'{_EXCHANGE_CLIENT_ID}:{_EXCHANGE_CLIENT_SECRET}'.encode()
     ).decode()
+
+    # Relay: subject scopes on top of this hop's own scope list. A scope
+    # granted mid-session rides Token 1 → hop 1 → hop 2 because every hop
+    # asks for everything it holds.
+    relayed = sorted(set(_MCP_SCOPE.split()) | set(_decode_jwt_scopes(agent_token)))
+    scope = ' '.join(relayed)
 
     payload: dict[str, str] = {
         'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange',
@@ -189,6 +210,20 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
         headers={'Authorization': f'Basic {basic_cred}'},
         timeout=10,
     )
+    if not resp.ok and len(relayed) > len(_MCP_SCOPE.split()):
+        # Exchange client refused the relayed scopes — retry with this hop's
+        # own list so the chain keeps working (the mint is then narrower; the
+        # consent-flow scope relay is the mechanism that needs the AS to
+        # accept relayed requests).
+        logger.warning('exchange_for_mcp_token: relayed scope request rejected (%s %s) — retrying with %s',
+                       resp.status_code, resp.reason, _MCP_SCOPE)
+        payload['scope'] = _MCP_SCOPE
+        resp = http_requests.post(
+            _TOKEN_ENDPOINT,
+            data=payload,
+            headers={'Authorization': f'Basic {basic_cred}'},
+            timeout=10,
+        )
     if not resp.ok:
         logger.error('exchange_for_mcp_token: %s %s — %s', resp.status_code, resp.reason, resp.text[:800])
     resp.raise_for_status()
