@@ -36,6 +36,17 @@ const {
   // exchange (which mints the aud=skypath-mcp-server OBO token) will take it.
   AGENT_TOKEN_AUDIENCE = 'skypath-agent',
   AGENT_SCOPE = 'skypath:agent',
+  // MCP scopes handed to the agent (via the hop-2 exchange):
+  //   BASE     — the always-on search/list scope (session default)
+  //   BOOKING  — the booking capability, added to the session ONLY after the
+  //              person grants it through the OAuth consent popup (CoPilot
+  //              mode; AutoPilot persons never need it — Kong's P1AZ permits
+  //              scope-less book_flight for them)
+  AGENT_MCP_SCOPE_BASE = 'skypath:mcp:flights',
+  AGENT_MCP_SCOPE_BOOKING = 'skypath:mcp:book_flight',
+  // acr_values for the OAuth consent popup (DaVinci policy keyed on
+  // purpose: 'agent-booking-consent'); empty = no acr_values param.
+  CONSENT_ACR_VALUES = '',
   GOOGLE_APPLICATION_CREDENTIALS_JSON, // GCP SA key (JSON) for the Agent Engine API
 } = process.env;
 
@@ -90,9 +101,9 @@ async function getGoogleBearer() {
 // aud = skypath-agent; the agent re-exchanges it for the MCP-facing token,
 // whose act.sub the MCP server checks against its allowlist.
 let _agentTokenCache = { key: null, token: null, expires: 0 };
-async function exchangeForAgentToken(personToken) {
+async function exchangeForAgentToken(personToken, { bypassCache = false } = {}) {
   const now = Date.now();
-  if (_agentTokenCache.key === personToken && _agentTokenCache.token && now < _agentTokenCache.expires) {
+  if (!bypassCache && _agentTokenCache.key === personToken && _agentTokenCache.token && now < _agentTokenCache.expires) {
     return _agentTokenCache.token;
   }
   const issuerBase = issuerUrl();
@@ -126,6 +137,26 @@ async function exchangeForAgentToken(personToken) {
     expires: now + (data.expires_in ?? 3600) * 1000 - 30_000,
   };
   return _agentTokenCache.token;
+}
+
+// Patch the Vertex session's sessionState in place (probe 4 of the P6 plan —
+// an externally PATCHed sessionState must be honored by the next turn). Used
+// by the consent callback to swap in a fresh agent_token + the combined MCP
+// scope after the person grants the booking consent, without creating a new
+// session.
+async function updateAgentSessionState(bearer, sessionId, statePatch) {
+  const url = `${AGENT_API_BASE}/sessions/${encodeURIComponent(sessionId)}?updateMask=sessionState`;
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionState: statePatch }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`session state update failed: ${res.status} ${body.slice(0, 200)}`);
+  }
+  return res.json();
 }
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -1122,6 +1153,155 @@ app.get('/agent-approval-callback', async (req, res) => {
   }
 });
 
+// ─── Agent booking consent (OAuth consent leg — the one-time capability) ─────
+// CoPilot-mode persons grant (or decline) the skypath:mcp:book_flight scope
+// once, through a DaVinci OAuth Consent policy (purpose:
+// 'agent-booking-consent'). This is the CAPABILITY grant — distinct from the
+// per-booking HITL approval above, which still runs for every CoPilot
+// booking. AutoPilot persons never see this: Kong's P1AZ permits scope-less
+// book_flight for them. ReadOnly persons are denied at the gateway, policy-side.
+
+// Start the consent transaction. booking_context is display-only (pinned into
+// the consent UX so the person sees WHICH booking the agent wants to make) —
+// validated loosely, never sent to the flights API.
+app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
+  if (!PINGONE_BOOKING_CLIENT_ID) {
+    return res.status(503).json({ error: 'Booking authorization is not configured' });
+  }
+  const raw = req.body?.booking_context;
+  const bookingContext = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? Object.fromEntries(Object.entries(raw).slice(0, 12).map(([k, v]) => [String(k).slice(0, 64), typeof v === 'string' || typeof v === 'number' ? v : String(v?.slice ?? v ?? '').slice(0, 128)]))
+    : {};
+
+  try {
+    const client = await getBookingOidcClient();
+    const codeVerifier  = generators.codeVerifier();
+    const codeChallenge = generators.codeChallenge(codeVerifier);
+    const state         = generators.state();
+
+    const consentRedirectUri = `${baseUrl()}/agent-consent-callback`;
+    req.session.agentConsentCodeVerifier = codeVerifier;
+    req.session.agentConsentState        = state;
+    req.session.agentConsentRedirectUri  = consentRedirectUri;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const scope = `openid profile ${AGENT_MCP_SCOPE_BOOKING}`;
+    const requestObject = {
+      response_type: 'code',
+      client_id: PINGONE_BOOKING_CLIENT_ID,
+      redirect_uri: consentRedirectUri,
+      scope,
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      iat: nowSec,
+      exp: nowSec + 600,
+      // DaVinci consent policy keyed on this purpose.
+      purpose: 'agent-booking-consent',
+      // What the person is consenting to + which booking prompted it (pinned
+      // to the consent UX — the scope approval is tied to the booking context).
+      consent: { scope: AGENT_MCP_SCOPE_BOOKING, resource: 'skypath-mcp-server' },
+      booking: bookingContext,
+      ...(req.session.tokens?.access_token && {
+        on_behalf_of_token: req.session.tokens.access_token,
+      }),
+    };
+    if (CONSENT_ACR_VALUES) requestObject.acr_values = CONSENT_ACR_VALUES;
+
+    const requestJwt = await client.requestObject(requestObject, {
+      sign: PINGONE_BOOKING_CLIENT_SECRET ? 'HS256' : 'none',
+    });
+
+    console.log('[Agent Consent] transaction started');
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      authUrl: authorizeEndpoint(),
+      params: {
+        response_type: 'code', client_id: PINGONE_BOOKING_CLIENT_ID,
+        redirect_uri: consentRedirectUri, scope, state,
+        code_challenge: codeChallenge, code_challenge_method: 'S256',
+        request: requestJwt,
+        ...(CONSENT_ACR_VALUES && { acr_values: CONSENT_ACR_VALUES }),
+      },
+    });
+  } catch (err) {
+    console.error('[Agent Consent] initiate failed:', err.message);
+    res.status(500).json({ error: 'Could not start the consent flow' });
+  }
+});
+
+// Close-page for the consent popup: notifies the chat island via
+// BroadcastChannel ({kind:'consent', granted} — discriminated from the
+// approval leg's legacy message shape), with the ?agent_consent= redirect
+// fallback for same-tab flows.
+function agentConsentClosePage(granted, reason) {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Consent ${granted ? 'granted' : 'declined'}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#F9FAFB;color:#1B3A6B}
+.card{text-align:center;padding:32px;background:#fff;border:1.5px solid #E5E7EB;border-radius:12px;max-width:380px}
+h1{font-size:1.2rem;margin:0 0 8px}p{color:#4B5563;font-size:.9rem;margin:0 0 16px}
+a{color:#3B82F6}</style></head>
+<body><div class="card"><h1>${granted ? '✓ Booking permission granted' : '✕ Booking permission declined'}</h1>
+<p>${reason ?? (granted ? 'Your agent can book flights again — every booking still shows up for your approval in PingOne.' : 'The agent will keep searching but will not book flights.')}</p>
+<p style="font-size:.8rem">You can close this window.</p>
+<script>
+(function(){
+  try {
+    const ch = new BroadcastChannel('skypath-agent-approval');
+    ch.postMessage({ kind: 'consent', granted: ${granted ? 'true' : 'false'} });
+    setTimeout(function(){ try { ch.close(); } catch {} }, 250);
+  } catch {}
+  setTimeout(function(){ try { window.close(); } catch {} }, 400);
+  setTimeout(function(){ window.location.href = '/flights.html?agent_consent=${granted ? 'granted' : 'denied'}'; }, 1500);
+})();
+</script></div></body></html>`;
+}
+
+app.get('/agent-consent-callback', async (req, res) => {
+  const clearAgentConsentTransaction = () => {
+    delete req.session.agentConsentCodeVerifier;
+    delete req.session.agentConsentState;
+    delete req.session.agentConsentRedirectUri;
+  };
+
+  try {
+    if (!req.session?.user) throw new Error('Consent callback requires an authenticated session');
+    const { agentConsentRedirectUri, agentConsentCodeVerifier, agentConsentState } = req.session;
+    const params = (() => {
+      const client = _bookingOidcClient;
+      return client ? client.callbackParams(req) : { state: req.query.state, code: req.query.code, error: req.query.error };
+    })();
+    if (!agentConsentRedirectUri || !agentConsentCodeVerifier || !agentConsentState
+      || !params.state || params.state !== agentConsentState) {
+      throw new Error('Invalid or expired consent transaction');
+    }
+
+    const denied = params.error === 'access_denied';
+    if (params.error && !denied) throw new Error(`authorization failed: ${params.error}`);
+
+    const client = await getBookingOidcClient();
+    await client.callback(agentConsentRedirectUri, params, {
+      code_verifier: agentConsentCodeVerifier, state: agentConsentState,
+    });
+    // NOTE: unlike the approval callback there is NO flights-api call here —
+    // consent grants a capability, not a booking. The chat resume (granted →
+    // fresh agent token + combined scope PATCHed into session state) does the
+    // rest.
+
+    clearAgentConsentTransaction();
+    console.log('[Agent Consent] →', denied ? 'declined' : 'granted');
+    res.set('Cache-Control', 'no-store');
+    res.send(agentConsentClosePage(!denied,
+      denied ? 'The booking scope was not granted — the agent will keep searching but will not book.' : undefined));
+  } catch (err) {
+    clearAgentConsentTransaction();
+    console.error('[Agent Consent Callback]', err.message);
+    res.status(400).set('Content-Type', 'text/html')
+      .send(agentConsentClosePage(false, 'The consent flow could not be completed — the booking scope was not granted.'));
+  }
+});
+
 // ─── Agent BFF (Vertex AI Agent Engine) ──────────────────────────────────────
 
 // Session status for the chat island: whether the agent path is configured.
@@ -1165,6 +1345,10 @@ app.post('/api/agent/sessions', requireApiAuth, async (req, res) => {
           // against any API except the hop-2 exchange.
           pingone_authorization: `Bearer ${agentToken}`,
           skypath_user: req.session.user?.sub ?? null,
+          // The agent's MCP scope starts NARROW (search/list only). The
+          // booking scope is added only after the person grants the OAuth
+          // consent (consent callback PATCHes this with the combined scope).
+          mcp_scope: AGENT_MCP_SCOPE_BASE,
         },
       }),
       signal: AbortSignal.timeout(15000),
@@ -1202,12 +1386,45 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
   let prompt = message;
   if (resume.length) {
     const r = resume[0];
-    prompt = [
-      'HITL approval complete. Retry the same tool call now.',
-      `event_type: ${String(r.event_type ?? 'davinci-approval').slice(0, 64)}`,
-      `transaction_id: ${String(r.transaction_id ?? '').slice(0, 64)}`,
-      'Use transaction_id as the tool argument alongside the original tool inputs.',
-    ].join('\n');
+    if (r.event_type === 'oauth-consent') {
+      // The person just finished the OAuth consent popup for the booking
+      // scope. Granted → mint a FRESH agent token (bypasses the cache so the
+      // hop-2 exchange re-runs and picks up the newly granted scope), patch
+      // the session state in place, and tell the agent to retry the same
+      // book_flight call. Declined → the agent must not retry.
+      if (r.granted) {
+        try {
+          const freshToken = await exchangeForAgentToken(req.session.tokens?.access_token, { bypassCache: true });
+          const bearer = await getGoogleBearer();
+          await updateAgentSessionState(bearer, sessionId, {
+            pingone_authorization: `Bearer ${freshToken}`,
+            mcp_scope: `${AGENT_MCP_SCOPE_BASE} ${AGENT_MCP_SCOPE_BOOKING}`,
+          });
+          prompt = [
+            'OAuth consent for the booking scope was GRANTED. The agent token and scope have been refreshed in session state.',
+            'Retry the SAME book_flight call now with the original arguments (no transaction_id).',
+            'It will now pass the gateway scope check and return either a confirmed booking or the normal approval challenge.',
+          ].join('\n');
+          console.log('[Agent Chat] consent granted — session state patched, resuming booking');
+        } catch (err) {
+          console.error('[Agent Chat] consent resume state patch failed:', err.message);
+          prompt = 'OAuth consent was granted but the session could not be refreshed. Apologize and ask the person to try the booking again.';
+        }
+      } else {
+        prompt = [
+          'OAuth consent for the booking scope was DECLINED by the person.',
+          'Do NOT retry the booking. Acknowledge it briefly and offer to keep searching instead.',
+        ].join('\n');
+      }
+    } else {
+      // Legacy HITL approval resume (CoPilot per-booking approval) — unchanged.
+      prompt = [
+        'HITL approval complete. Retry the same tool call now.',
+        `event_type: ${String(r.event_type ?? 'davinci-approval').slice(0, 64)}`,
+        `transaction_id: ${String(r.transaction_id ?? '').slice(0, 64)}`,
+        'Use transaction_id as the tool argument alongside the original tool inputs.',
+      ].join('\n');
+    }
   }
 
   try {
@@ -1239,6 +1456,33 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
     const sse = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     sse('run_started', { runId: sessionId, threadId: sessionId });
 
+    // One emitter for both challenge shapes (HITL approval + OAuth consent):
+    // the interrupt metadata carries event_type so the island can route the
+    // card — 'davinci-approval' → approval card, 'oauth-consent' → consent card.
+    const emitInterrupt = (challenge) => {
+      sse('run_finished', {
+        runId: sessionId,
+        outcome: {
+          type: 'interrupt',
+          interrupts: [{
+            id: challenge.transaction_id ?? challenge.transactionId ?? challenge.id ?? challenge.challengeKey,
+            reason: 'input_required',
+            message: challenge.message ?? 'Input required',
+            responseSchema: challenge.event_type === 'oauth-consent'
+              ? { granted: { type: 'boolean' } }
+              : { transaction_id: { type: 'string' } },
+            metadata: {
+              event_type: challenge.event_type ?? 'davinci-approval',
+              transaction_id: challenge.transaction_id ?? challenge.transactionId ?? null,
+              scope: challenge.scope ?? null,
+              approval_url: challenge.approval_url ?? null,
+              booking_context: challenge.booking_context ?? null,
+            },
+          }],
+        },
+      });
+    };
+
     let buffer = '';
     let turnText = '';               // accumulated assistant text this turn
     let rawLines = '';               // accumulated raw NDJSON lines (HITL scan)
@@ -1259,30 +1503,20 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
         const text = evt?.content?.parts?.map(p => p.text).filter(Boolean).join('') ?? '';
         if (text) turnText += text;
         rawLines += line + '\n';
-        const fnResponse = findHitlChallenge(evt) ?? (turnText.includes('hitl_required')
-          ? findHitlChallenge(turnText) : null);
-        if (fnResponse) {
-          const tid = fnResponse.transaction_id ?? fnResponse.transactionId ?? fnResponse.id ?? 'hitl';
+        // Challenge detection: HITL approval (hitl_required JSON) or OAuth
+        // consent (consent_required JSON, or Kong's insufficient_scope 403
+        // body the agent may quote). Emit one interrupt per challenge.
+        const challenge = findHitlChallenge(evt)
+          ?? findConsentChallenge(evt)
+          ?? detectInsufficientScope(evt)
+          ?? (turnText.includes('hitl_required') ? findHitlChallenge(turnText) : null)
+          ?? (turnText.includes('consent_required') ? findConsentChallenge(turnText) : null)
+          ?? (turnText.includes('insufficient_scope') ? detectInsufficientScope(turnText) : null);
+        if (challenge) {
+          const tid = challenge.transaction_id ?? challenge.transactionId ?? challenge.id ?? challenge.challengeKey;
           if (!emittedInterrupts.has(tid)) {
             emittedInterrupts.add(tid);
-            sse('run_finished', {
-              runId: sessionId,
-              outcome: {
-                type: 'interrupt',
-                interrupts: [{
-                  id: tid,
-                  reason: 'input_required',
-                  message: fnResponse.message ?? 'Approval required',
-                  responseSchema: { transaction_id: { type: 'string' } },
-                  metadata: {
-                    event_type: fnResponse.event_type ?? 'davinci-approval',
-                    transaction_id: tid,
-                    approval_url: fnResponse.approval_url,
-                    booking_context: fnResponse.booking_context,
-                  },
-                }],
-              },
-            });
+            emitInterrupt(challenge);
           }
         } else if (text) {
           sse('text_message_chunk', { runId: sessionId, role: 'assistant', delta: text });
@@ -1290,33 +1524,19 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
       }
     });
     upstreamStream.on('end', () => {
-      // Last-chance HITL scan: the model often streams the challenge JSON in
-      // word-sized text chunks, so 'hitl_required' can straddle chunk
-      // boundaries and no single event contains it. Scan the full turn text
-      // and the raw event stream once everything has arrived.
+      // Last-chance challenge scan: the model often streams the challenge
+      // JSON in word-sized text chunks, so 'hitl_required' /
+      // 'consent_required' can straddle chunk boundaries and no single event
+      // contains them. Scan the full turn text and the raw event stream once
+      // everything has arrived.
       if (!res.writableEnded && emittedInterrupts.size === 0) {
-        const late = findHitlChallenge(turnText) ?? findHitlChallenge(rawLines);
+        const late = findHitlChallenge(turnText) ?? findHitlChallenge(rawLines)
+          ?? findConsentChallenge(turnText) ?? findConsentChallenge(rawLines)
+          ?? detectInsufficientScope(turnText) ?? detectInsufficientScope(rawLines);
         if (late) {
-          const tid = late.transaction_id ?? late.transactionId ?? late.id ?? 'hitl';
+          const tid = late.transaction_id ?? late.transactionId ?? late.id ?? late.challengeKey;
           emittedInterrupts.add(tid);
-          sse('run_finished', {
-            runId: sessionId,
-            outcome: {
-              type: 'interrupt',
-              interrupts: [{
-                id: tid,
-                reason: 'input_required',
-                message: late.message ?? 'Approval required',
-                responseSchema: { transaction_id: { type: 'string' } },
-                metadata: {
-                  event_type: late.event_type ?? 'davinci-approval',
-                  transaction_id: tid,
-                  approval_url: late.approval_url,
-                  booking_context: late.booking_context,
-                },
-              }],
-            },
-          });
+          emitInterrupt(late);
         } else {
           sse('run_finished', { runId: sessionId, outcome: { type: 'success' } });
         }
@@ -1363,6 +1583,58 @@ function findHitlChallenge(value, depth = 0) {
   if (value.hitl_required === true) return value;
   for (const child of Object.values(value)) {
     const hit = findHitlChallenge(child, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// Find an OAuth-consent challenge (same fenced-JSON pattern as
+// findHitlChallenge): the agent emits consent_required=true with the scope
+// and the booking context when the gateway rejects book_flight for a missing
+// scope. The BFF turns it into an oauth-consent interrupt for the island.
+function findConsentChallenge(value, depth = 0) {
+  if (depth > 8 || value == null) return null;
+  if (typeof value === 'string') {
+    if (!value.includes('consent_required')) return null;
+    const fence = value.match(/```(?:json)?\s*([\s\S]*?)```/);
+    let candidate = fence ? fence[1] : value;
+    const braceStart = candidate.indexOf('{');
+    const braceEnd = candidate.lastIndexOf('}');
+    if (braceStart >= 0 && braceEnd > braceStart) candidate = candidate.slice(braceStart, braceEnd + 1);
+    try {
+      return findConsentChallenge(JSON.parse(candidate), depth + 1);
+    } catch { return null; }
+  }
+  if (typeof value !== 'object') return null;
+  if (value.consent_required === true) return value;
+  for (const child of Object.values(value)) {
+    const hit = findConsentChallenge(child, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// Fallback when the agent quotes the gateway's raw 403 instead of emitting
+// the consent marker: Kong's WWW-Authenticate header carries
+// error="insufficient_scope" with the required scope. Build a consent
+// challenge from it (booking_context unknown here — the island renders a
+// generic card and the marker path is the primary contract).
+function detectInsufficientScope(value, depth = 0) {
+  if (depth > 8 || value == null) return null;
+  if (typeof value === 'string') {
+    if (!value.includes('insufficient_scope')) return null;
+    const m = value.match(/scope="([^"]+)"/) ?? value.match(/scope=([^\s,]+)/);
+    return {
+      consent_required: true,
+      event_type: 'oauth-consent',
+      scope: m ? m[1] : AGENT_MCP_SCOPE_BOOKING,
+      message: 'SkyPath Agent needs your permission to book flights. Granting adds the booking capability to your agent session — your booking preferences still apply to every flight.',
+      challengeKey: 'insufficient-scope',
+    };
+  }
+  if (typeof value !== 'object') return null;
+  for (const child of Object.values(value)) {
+    const hit = detectInsufficientScope(child, depth + 1);
     if (hit) return hit;
   }
   return null;

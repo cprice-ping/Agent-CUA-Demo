@@ -119,12 +119,16 @@ app.post('/api/bookings/quote', (req, res) => {
   res.json({ booking, valid: true });
 });
 
-// Create a booking record. The approval flow lives with the caller:
+// Create a booking record. The caller decides the lifecycle:
 //   - SkyPath app: creates the record, runs its AZ transaction, then PATCHes
 //     the status via /api/bookings/:id/approve (session-tied).
-//   - MCP server (agent path): creates it as pending_approval and returns a
-//     HITL challenge; the human approves through the app, which calls the
-//     same approve endpoint. The agent retries with the transaction id.
+//   - MCP server (agent path): the PDP decision picks the shape — PERMIT with
+//     booking:'direct' (AutoPilot) creates status:'confirmed' in one call,
+//     while booking:'approval_required' (CoPilot) creates pending_approval
+//     and returns a HITL challenge; the human approves through the app,
+//     which calls the same approve endpoint. The agent retries with the
+//     transaction id. Direct-book is agent-only: 'confirmed' from any other
+//     caller falls back to pending_approval.
 app.post('/api/bookings', (req, res) => {
   const booking = canonicalBookingContext(req.body?.bookingContext);
   if (!booking) {
@@ -132,18 +136,20 @@ app.post('/api/bookings', (req, res) => {
     return res.status(400).json({ error: 'Invalid flight selection' });
   }
 
+  const createdBy = typeof req.body?.createdBy === 'string' ? req.body.createdBy.slice(0, 64) : 'app';
+  const status = createdBy === 'agent' && req.body?.status === 'confirmed' ? 'confirmed' : 'pending_approval';
   const id = `SKY${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
   const record = {
     id,
-    status: 'pending_approval',
+    status,
     context: booking,
     passengers: booking.passengers,
     createdAt: Math.floor(Date.now() / 1000),
-    createdBy: typeof req.body?.createdBy === 'string' ? req.body.createdBy.slice(0, 64) : 'app',
+    createdBy,
     transactionId: typeof req.body?.transactionId === 'string' ? req.body.transactionId.slice(0, 64) : id,
   };
   bookings.set(record.transactionId, record);
-  console.log(`[Bookings] ${id} created (${record.createdBy}) status=pending_approval`);
+  console.log(`[Bookings] ${id} created (${record.createdBy}) status=${status}`);
   res.set('Cache-Control', 'no-store');
   res.status(201).json({ booking: record });
 });

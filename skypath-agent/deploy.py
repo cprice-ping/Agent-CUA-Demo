@@ -53,8 +53,10 @@ ENGINE_ENV = {
     # PingOne client for hop 2 (agent_token → MCP token, aud=skypath-mcp-server).
     'MCP_EXCHANGE_CLIENT_ID': os.environ.get('MCP_EXCHANGE_CLIENT_ID', ''),
     'MCP_EXCHANGE_CLIENT_SECRET': os.environ.get('MCP_EXCHANGE_CLIENT_SECRET', ''),
-    'MCP_URL': 'https://flights-mcp.ping-demos.com/mcp',
+    'MCP_URL': 'https://skypath-mcp.ping-demos.com/mcp',
     'MCP_AUDIENCE': 'skypath-mcp-server',
+    # Narrow base scope; the booking scope arrives via session state after
+    # the person grants the OAuth consent (never engine-configured).
     'MCP_SCOPE': 'skypath:mcp:flights',
     'AGENT_MODEL': os.environ.get('AGENT_MODEL', 'gemini-2.5-flash'),
 }

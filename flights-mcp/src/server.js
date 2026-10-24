@@ -8,14 +8,18 @@
 //   aud = MCP_AUDIENCE (skypath-mcp-server)
 //   act.sub = the agent's Google workload identity (must be in AUTHORIZED_ACTORS)
 //   sub = the person (whose booking it is)
-// Policy: per booking tool call, load the person's agentPreferences from the
-// PingOne user record and enforce them server-side — the preferences edited
-// through the approval-gated panel are the live gate for the agent path.
+// Policy: the Kong MCP gateway in front of this server owns scope enforcement
+// (skypath:mcp:flights at the edge, skypath:mcp:book_flight on book_flight)
+// with PingOne Authorize decisioning on tool calls. Booking shape — direct
+// (AutoPilot) vs approval_required (CoPilot) — comes from the PDP decision's
+// statements payload; the person's agentPreferences are evaluated inside that
+// policy, not here.
 //
 // Identity seams visible here (demo thesis):
 //   transport  = this server's edge (JWT validation)
 //   delegation = act.sub allowlist (who may act for the person)
-//   policy     = agentPreferences (what the person permits)
+// Policy     = PingOne Authorize via the PDP (mode: direct vs approval_required);
+//              scopes live at the Kong gateway in front of this server
 
 import express from 'express';
 import cors from 'cors';
@@ -86,8 +90,11 @@ function currentToken() {
 }
 
 // ─── Identity validation ─────────────────────────────────────────────────────
-
-const VALID_SCOPES = new Set(['skypath:mcp:flights', 'openid']);
+// This server verifies WHO the caller is (issuer, audience, actor allowlist).
+// It does NOT enforce scopes: the Kong MCP gateway in front of this server
+// owns scope/policy enforcement with PingOne Authorize — an OBO token arrives
+// pre-validated and policy-controlled, so a PERMIT means the tool call is
+// received here and a DENY means it never is.
 
 function unauthorized(wwwAuthenticate, message) {
   return {
@@ -136,7 +143,6 @@ async function validateBearer(req) {
       return unauthorized('Bearer error="insufficient_scope"', 'Token carries no act (on-behalf-of) claim; delegation is unattested.');
     }
     const scopes = String(payload.scope ?? '').split(' ').filter(Boolean);
-    for (const s of scopes) if (!VALID_SCOPES.has(s)) scopes.splice(scopes.indexOf(s), 1);
     return {
       identity: {
         sub: payload.sub,
@@ -187,10 +193,16 @@ async function getWorkerToken() {
   return workerTokenCache.token;
 }
 
-// Booking decision. Returns { allowed: true } or { allowed: false, reason }.
+// Booking decision. Returns { allowed: true, mode } where mode is
+// 'direct' | 'approval_required' — read from the policy's statements payload
+// ({ booking: ... }). Every PERMIT without a payload defaults to
+// approval_required: safe and CoPilot-correct (AutoPilot just gets an extra
+// approval until the policy emits the payload).
 async function checkBookingPolicy(identity, flight, personToken, toolName) {
   if (process.env.PREFS_DEV_ALLOW_ALL === 'true') {
-    return { allowed: true };
+    // Dev bypass mirrors an unconfigured policy: PERMIT with the fallback
+    // mode. PREFS_DEV_MODE=direct flips it to exercise AutoPilot locally.
+    return { allowed: true, mode: process.env.PREFS_DEV_MODE === 'direct' ? 'direct' : 'approval_required' };
   }
   if (!PDP_URL || !PINGONE_WORKER_ID || !PINGONE_WORKER_SECRET) {
     return { allowed: false, reason: 'The policy decision point is not configured for this server — booking is disabled (fail-closed).' };
@@ -244,7 +256,14 @@ async function checkBookingPolicy(identity, flight, personToken, toolName) {
     // PingOne Authorize decision endpoints return { decision: "Permit"|"Deny" } (or in a
     // `result`/`policy` wrapper depending on the policy tree). Normalize both.
     const outcome = (decision.decision ?? decision.result ?? decision.Decision ?? '').toString().toLowerCase();
-    if (outcome === 'permit') return { allowed: true };
+    if (outcome === 'permit') {
+      // The policy tags the booking shape in its statements payload
+      // ({ booking: 'direct' | 'approval_required' }) — AutoPilot vs CoPilot.
+      const statements = Array.isArray(decision.statements) ? decision.statements : [];
+      const payload = statements.map(s => s?.payload).find(p => p && typeof p === 'object');
+      const mode = payload?.booking === 'direct' ? 'direct' : 'approval_required';
+      return { allowed: true, mode };
+    }
     return { allowed: false, reason: decision.reason ?? decision.message ?? `The person's policy denied this booking (${outcome || 'no decision'}).` };
   } catch (err) {
     return { allowed: false, reason: `The policy decision point is unreachable (${err.message}) — booking is disabled (fail-closed).` };
@@ -347,8 +366,8 @@ mcp.registerTool('get_flight', {
 });
 
 mcp.registerTool('book_flight', {
-  title: 'Book flight (needs human approval)',
-  description: 'Book a flight for the caller. A booking always requires the person\'s approval in PingOne (DaVinci flow): the tool returns hitl_required with a transaction_id and approval_url. Show the approval message to the person, and once they approve, call this tool again passing the same transaction_id to confirm.',
+  title: 'Book flight',
+  description: 'Book a flight for the caller. The caller\'s policy decides the flow: some bookings confirm immediately; others return hitl_required with a transaction_id and approval_url — show that JSON to the person unchanged, and once they approve, call this tool again passing the same transaction_id to confirm. If the gateway rejects the call for a missing scope (insufficient_scope), do not treat it as an error: surface the consent request to the person (consent_required).',
   inputSchema: {
     flight_id: z.string().describe('Flight id from a previous search'),
     origin: z.string().describe('Origin airport code used in the search'),
@@ -378,19 +397,36 @@ mcp.registerTool('book_flight', {
     return { content: [{ type: 'text', text: JSON.stringify({ booking: { id: b.id, status: b.status, flight: b.context.id, passengers: b.passengers, total: b.context.totalPrice } }) }] };
   }
 
-  // First call: policy gate (agentPreferences), then create pending booking
+  // First call: the PDP decides the booking shape. DENY → structured refusal.
+  // PERMIT + booking:'direct' (AutoPilot) → confirmed in one call.
+  // PERMIT + booking:'approval_required' (CoPilot, or a PERMIT with no
+  // payload) → pending + HITL challenge.
   const policy = await checkBookingPolicy(identity, flight, currentToken(), 'book_flight');
   if (!policy.allowed) return toolError(`Booking refused by the person's agent preferences: ${policy.reason}`);
 
+  const direct = policy.mode === 'direct';
   const create = await api('/api/bookings', {
     method: 'POST',
     body: JSON.stringify({
       bookingContext: { from: flight.from, to: flight.to, date: flight.date, passengers: flight.passengers, flightId: flight.id },
       createdBy: 'agent',
+      ...(direct ? { status: 'confirmed' } : {}),
     }),
   });
   if (!create.ok) return toolError(create.data.error ?? `booking creation failed (${create.status})`);
   const record = create.data.booking;
+
+  if (direct) {
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          booking: { id: record.id, status: record.status, flight: record.context.id, passengers: record.passengers, total: record.context.totalPrice },
+          message: `Booked ${flight.flightNumber} ${flight.from}→${flight.to} on ${flight.date} — $${flight.totalPrice}, confirmed. The person pre-authorized automated booking (AutoPilot).`,
+        }),
+      }],
+    };
+  }
 
   return {
     content: [{

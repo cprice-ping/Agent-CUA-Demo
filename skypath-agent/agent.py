@@ -74,9 +74,15 @@ _TOKEN_ENDPOINT = os.environ.get(
 )
 _EXCHANGE_CLIENT_ID = os.environ.get('MCP_EXCHANGE_CLIENT_ID', '')
 _EXCHANGE_CLIENT_SECRET = os.environ.get('MCP_EXCHANGE_CLIENT_SECRET', '')
-_MCP_URL = os.environ.get('MCP_URL', 'https://flights-mcp.ping-demos.com/mcp')
+_MCP_URL = os.environ.get('MCP_URL', 'https://skypath-mcp.ping-demos.com/mcp')
 _MCP_AUDIENCE = os.environ.get('MCP_AUDIENCE', 'skypath-mcp-server')
-_MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:mcp:flights')
+# Narrow default (search/list). The booking scope is added ONLY from session
+# state (mcp_scope) after the person grants the OAuth consent — Kong's gateway
+# requires skypath:mcp:book_flight on book_flight, and AutoPilot persons are
+# permitted scope-less by P1AZ policy (never request the booking scope "just
+# in case": the consent popup must only appear for CoPilot persons).
+_MCP_SCOPE_BASE = os.environ.get('MCP_SCOPE', 'skypath:mcp:flights')
+_MCP_SCOPE_BOOKING = 'skypath:mcp:book_flight'
 _MODEL = os.environ.get('AGENT_MODEL', 'gemini-2.5-flash')
 
 # Actor assertion: the engine's own Google identity. The metadata server
@@ -131,15 +137,21 @@ def _fetch_google_identity_token() -> Optional[str]:
         return None
 
 
-def _exchange_for_mcp_token(agent_token: str) -> str:
-    """RFC 8693 at PingOne: agent_token + Google actor → mcp_token."""
+def _exchange_for_mcp_token(agent_token: str, scope: str = _MCP_SCOPE_BASE) -> str:
+    """RFC 8693 at PingOne: agent_token + Google actor → mcp_token.
+
+    Keyed on (agent_token, scope): a fresh agent_token (consent resume
+    cache-busts it via the BFF) forces a fresh exchange, so newly granted
+    scopes are picked up without restarting the session.
+    """
     # Skip the exchange when the cached token still has life (keyed by the
-    # presented agent token; sweeps keep the cache bounded).
+    # presented agent token + requested scope; sweeps keep the cache bounded).
     now = time.time()
     if len(_mcp_token_cache) > 256:
         for k in [k for k, (_, exp) in _mcp_token_cache.items() if exp <= now]:
             del _mcp_token_cache[k]
-    cached = _mcp_token_cache.get(agent_token)
+    cache_key = (agent_token, scope)
+    cached = _mcp_token_cache.get(cache_key)
     if cached and now < cached[1]:
         return cached[0]
 
@@ -157,7 +169,7 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
         'subject_token': agent_token,
         'subject_token_type': _SUBJECT_TOKEN_TYPE,
         'requested_token_type': 'urn:ietf:params:oauth:token-type:access_token',
-        'scope': _MCP_SCOPE,
+        'scope': scope,
         'audience': _MCP_AUDIENCE,
     }
     if SEND_ACTOR_TOKEN:
@@ -179,7 +191,7 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
     result = resp.json()
     mcp_token = result['access_token']
     expires_in = int(result.get('expires_in', 3600))
-    _mcp_token_cache[agent_token] = (mcp_token, now + expires_in - 30)
+    _mcp_token_cache[cache_key] = (mcp_token, now + expires_in - 30)
     # Report what was ACTUALLY minted, not what we asked for: decode the
     # token's claims (signature never leaves this process) so a minted
     # token missing aud/act is caught here instead of failing later at the
@@ -217,8 +229,13 @@ def inject_mcp_auth(callback_context: callback_context.CallbackContext) -> Optio
         return None  # no delegated identity this turn → no tools (fail-closed)
 
     agent_token = auth.removeprefix('Bearer ').strip()
+    # The BFF seeds session state with the narrow scope and PATCHes in the
+    # combined scope after an OAuth consent grant (see agentConsent resume).
+    # Never broaden this ourselves: the booking scope is a PERSON decision.
+    state_scope = str(callback_context.state.get('mcp_scope', '') or '').strip()
+    scope = state_scope if state_scope else _MCP_SCOPE_BASE
     try:
-        mcp_token = _exchange_for_mcp_token(agent_token)
+        mcp_token = _exchange_for_mcp_token(agent_token, scope)
     except Exception as exc:  # noqa: BLE001
         # Never fall back to the un-refreshed token: it may be expired or the
         # delegation may have been revoked.
@@ -235,6 +252,7 @@ def inject_mcp_auth(callback_context: callback_context.CallbackContext) -> Optio
             )
         )
     ]
+    logger.info('inject_mcp_auth: mcp token ok (scope=%s, aud=%s)', scope, _MCP_AUDIENCE)
     return None
 
 
@@ -276,6 +294,22 @@ You are the SkyPath travel agent, embedded in the SkyPath Airlines flights page.
    book_flight again with the SAME arguments plus the transaction_id from the
    challenge. The retry returns the confirmed booking.
 4. If a retry returns an error about approval or preferences, relay it plainly.
+
+## Consent rules — when booking needs permission, follow strictly
+1. If book_flight fails with an error mentioning insufficient_scope (or a
+   missing permission/scope), the person has not granted the booking
+   capability yet. This is NOT a failure. Emit this JSON object UNCHANGED as
+   a JSON code block (fill the booking_context from the flight you were
+   booking):
+   {"consent_required": true, "event_type": "oauth-consent", "scope": "skypath:mcp:book_flight", "message": "SkyPath Agent needs your permission to book flights.", "booking_context": {"flightNumber": "...", "from": "...", "to": "...", "date": "...", "totalPrice": 0, "passengers": 1}}
+   Then tell the person in one sentence that they can grant booking permission.
+   NEVER retry book_flight on your own after a scope error.
+2. After a consent grant, the client will ask you to retry — call book_flight
+   again with the SAME original arguments (no transaction_id). The gateway
+   will now admit the call, and the normal flow (confirmed booking or the
+   approval challenge) takes over.
+3. If the client says consent was DECLINED, do not retry the booking. Say the
+   agent can keep searching but will not book, and move on.
 
 ## Style
 Short, direct sentences. No markdown tables. Never restate full flight lists —

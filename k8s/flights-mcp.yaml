@@ -35,7 +35,9 @@ spec:
             - name: PORT
               value: "8180"
             - name: PUBLIC_URL
-              value: https://flights-mcp.ping-demos.com
+              # The Kong MCP gateway fronts this server — resource_metadata
+              # must match what Kong advertises, not this pod's service.
+              value: https://skypath-mcp.ping-demos.com
             - name: FLIGHTS_API_URL
               value: http://skypath-flights-api.ping-devops-cprice.svc.cluster.local
             - name: PDP_URL
@@ -114,6 +116,10 @@ metadata:
     cert-manager.io/issuer: letsencrypt-http01-skypath
 spec:
   ingressClassName: nginx-public
+  # NOTE (P6): traffic moves to the Kong MCP gateway at
+  # https://skypath-mcp.ping-demos.com/mcp (cluster-level routing, managed
+  # outside this repo — flag in the runbook when it cuts over). This ingress
+  # keeps the direct host working for local/debug probes until then.
   rules:
     - host: flights-mcp.ping-demos.com
       http:

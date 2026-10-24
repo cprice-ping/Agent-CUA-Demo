@@ -38,6 +38,7 @@
   let sessionPromise = null;     // in-flight create/reuse
   let streaming = false;         // a run is in flight
   let pendingInterrupt = null;   // { transactionId, eventType, approvalUrl, bookingContext }
+  let pendingConsent = null;     // { scope }
 
   // ── Session bootstrap ────────────────────────────────────────────────────
   async function ensureSession() {
@@ -116,8 +117,94 @@
     toggle.setAttribute('aria-busy', String(busy));
   }
 
-  // HITL card: who approves, what's booked, where the decision happens.
+  // Consent card (CoPilot one-time capability grant): the gateway rejected
+  // book_flight for a missing scope — the person grants skypath:mcp:book_flight
+  // through the DaVinci OAuth Consent policy. Distinct from the per-booking
+  // HITL card above: this unlocks the CAPABILITY; every CoPilot booking still
+  // goes through the approval card afterwards.
+  function addConsentCard(interrupt) {
+    const meta = interrupt.metadata || {};
+    pendingConsent = {
+      scope: meta.scope || 'skypath:mcp:book_flight',
+      bookingContext: meta.booking_context || null,
+    };
+
+    const row = document.createElement('div');
+    row.className = 'agent-msg agent-msg-agent';
+
+    const card = document.createElement('div');
+    card.className = 'agent-hitl-card';
+
+    const title = document.createElement('div');
+    title.className = 'agent-hitl-title';
+    title.textContent = 'Grant booking permission';
+    card.appendChild(title);
+
+    const bc = meta.booking_context || null;
+    if (bc) {
+      const dl = document.createElement('dl');
+      dl.className = 'agent-hitl-facts';
+      const facts = [
+        ['Flight', bc.flightNumber ? `${bc.flightNumber} (${bc.from} → ${bc.to})` : (bc.from ? `${bc.from} → ${bc.to}` : null)],
+        ['Date', bc.date],
+        ['Passengers', String(bc.passengers ?? '1')],
+        ['Total', bc.totalPrice != null ? `$${bc.totalPrice}` : null],
+      ].filter(([, v]) => v);
+      for (const [k, v] of facts) {
+        const dt = document.createElement('dt');
+        dt.textContent = k;
+        const dd = document.createElement('dd');
+        dd.textContent = v;
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      }
+      card.appendChild(dl);
+    }
+
+    const note = document.createElement('div');
+    note.className = 'agent-hitl-note';
+    note.textContent = 'Your agent needs permission to book flights (once). Granting opens PingOne — and every booking it makes still requires your approval in PingOne.';
+    card.appendChild(note);
+
+    const actions = document.createElement('div');
+    actions.className = 'agent-hitl-actions';
+
+    const grant = document.createElement('button');
+    grant.type = 'button';
+    grant.className = 'btn btn-primary';
+    grant.textContent = 'Grant in PingOne';
+    grant.addEventListener('click', () => {
+      announce('Opening PingOne consent');
+      startConsentFlow();
+    });
+    actions.appendChild(grant);
+
+    const deny = document.createElement('button');
+    deny.type = 'button';
+    deny.className = 'btn btn-outline';
+    deny.textContent = 'Not now';
+    deny.addEventListener('click', () => {
+      pendingConsent = null;
+      addSystemMessage('Consent dismissed — the agent can search but not book. Ask the agent to book again when ready to grant.');
+    });
+    actions.appendChild(deny);
+
+    card.appendChild(actions);
+    row.appendChild(card);
+    logEl.appendChild(row);
+    scrollLog();
+    announce('Booking permission consent required. Grant button available.');
+  }
+
+  // Route an interrupt to its card by event_type.
   function addInterruptCard(interrupt) {
+    const meta = interrupt.metadata || {};
+    if (meta.event_type === 'oauth-consent') return addConsentCard(interrupt);
+    return addApprovalCard(interrupt);
+  }
+
+  // HITL card: who approves, what's booked, where the decision happens.
+  function addApprovalCard(interrupt) {
     const meta = interrupt.metadata || {};
     const tx = meta.transaction_id || interrupt.id || 'hitl';
     pendingInterrupt = {
@@ -205,6 +292,65 @@
     logEl.appendChild(row);
     scrollLog();
     announce('Booking approval required. Approval button available.');
+  }
+
+  // ── Consent flow (user-gesture popup) ────────────────────────────────────
+  // Opens the popup synchronously inside the click (popup blockers require
+  // the user gesture), then POSTs /api/agent-consent/initiate and submits the
+  // AZ params as a hidden form into that popup window — same shape as the
+  // approval interstitial's form submit.
+  async function startConsentFlow() {
+    if (!pendingConsent) return;
+    const win = window.open('', 'skypath-consent',
+      'popup=yes,width=520,height=760,left=' + Math.max(40, (window.screen.width - 520) / 2) + ',top=80');
+    if (!win) {
+      // Popup blocked — same-tab fallback: initiate then navigate.
+      try {
+        const res = await fetch('/api/agent-consent/initiate', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'initiate failed');
+        submitConsentForm(data, null);
+      } catch (err) {
+        addSystemMessage(`Could not start the consent flow: ${err.message}`);
+      }
+      return;
+    }
+    win.document.write('<p style="font-family:system-ui;padding:24px">Starting PingOne consent…</p>');
+    try {
+      const res = await fetch('/api/agent-consent/initiate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ booking_context: pendingConsentBookingContext() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'initiate failed');
+      submitConsentForm(data, win);
+    } catch (err) {
+      win.close();
+      addSystemMessage(`Could not start the consent flow: ${err.message}`);
+    }
+  }
+
+  // The consent is pinned to the booking context from the consent card (the
+  // gateway 403 path has no context — the card renders generically then).
+  function pendingConsentBookingContext() {
+    return pendingConsent?.bookingContext ?? {};
+  }
+
+  function submitConsentForm({ authUrl, params }, win) {
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = authUrl;
+    if (win) form.target = 'skypath-consent';
+    Object.entries(params).forEach(([k, v]) => {
+      const input = document.createElement('input');
+      input.type = 'hidden'; input.name = k; input.value = v;
+      form.appendChild(input);
+    });
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
   }
 
   // ── SSE stream consumption (POST fetch, not EventSource) ─────────────────
@@ -309,15 +455,18 @@
     send(text);
   });
 
-  // ── Resume after the PingOne approval redirect ───────────────────────────
-  // Same-tab fallback: /agent-approval returns here with ?agent_approval=<tx>
-  // when approved (or ?agent_denied=<tx> when the person declined in PingOne).
+  // ── Resume after consent / approval redirects ────────────────────────────
+  // Same-tab fallbacks: /agent-approval returns with ?agent_approval=<tx> /
+  // ?agent_denied=<tx>; /agent-consent-callback returns with
+  // ?agent_consent=granted|denied.
   const params = new URLSearchParams(window.location.search);
   const approvedTx = params.get('agent_approval');
   const deniedTx = params.get('agent_denied');
-  if (approvedTx || deniedTx) {
+  const consentResult = params.get('agent_consent');
+  if (approvedTx || deniedTx || consentResult) {
     params.delete('agent_approval');
     params.delete('agent_denied');
+    params.delete('agent_consent');
     const qs = params.toString();
     window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
     openAgentPanel();
@@ -326,16 +475,37 @@
       send(null, [{ transaction_id: approvedTx, event_type: 'davinci-approval' }]);
     } else if (deniedTx) {
       addSystemMessage('PingOne approval declined. The booking was not made — the agent will report the refusal on its next retry.');
+    } else if (consentResult === 'granted') {
+      addSystemMessage('Booking permission granted — resuming the booking…');
+      send(null, [{ event_type: 'oauth-consent', granted: true }]);
+    } else if (consentResult === 'denied') {
+      addSystemMessage('Booking permission declined — the agent can keep searching but will not book.');
     }
   }
 
-  // ── Popup approval outcome ───────────────────────────────────────────────
-  // Primary path: the approval page broadcasts its outcome here, so the chat
-  // (and its transcript) never navigates away.
+  // ── Popup outcome (approval + consent) ───────────────────────────────────
+  // Primary path: the popup page broadcasts its outcome here, so the chat
+  // (and its transcript) never navigates away. Message shapes are
+  // discriminated: { kind:'consent', granted } from the consent popup vs the
+  // legacy { transactionId, approved } from the per-booking approval popup.
   if ('BroadcastChannel' in window) {
     const approvalChannel = new BroadcastChannel('skypath-agent-approval');
     approvalChannel.onmessage = (event) => {
-      const { transactionId, approved } = event.data ?? {};
+      const d = event.data ?? {};
+      if (d.kind === 'consent') {
+        openAgentPanel();
+        if (d.granted) {
+          pendingConsent = null;
+          addSystemMessage('Booking permission granted — resuming the booking…');
+          send(null, [{ event_type: 'oauth-consent', granted: true }]);
+        } else {
+          pendingConsent = null;
+          addSystemMessage('Booking permission declined — the agent can keep searching but will not book.');
+        }
+        return;
+      }
+      // Legacy per-booking approval message (CoPilot HITL leg).
+      const { transactionId, approved } = d;
       if (!transactionId) return;
       openAgentPanel();
       if (approved) {
