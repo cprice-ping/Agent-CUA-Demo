@@ -55,9 +55,10 @@ ENGINE_ENV = {
     'MCP_EXCHANGE_CLIENT_SECRET': os.environ.get('MCP_EXCHANGE_CLIENT_SECRET', ''),
     'MCP_URL': 'https://skypath-mcp.ping-demos.com/mcp',
     'MCP_AUDIENCE': 'skypath-mcp-server',
-    # Narrow base scope; the booking scope arrives via session state after
-    # the person grants the OAuth consent (never engine-configured).
-    'MCP_SCOPE': 'skypath:mcp:flights',
+    # Both scopes always requested; PingOne clamps the mint to the person's
+    # consented scopes (PEL) — the AS is the only place a scope enters the
+    # chain, so the engine never decides scope.
+    'MCP_SCOPE': 'skypath:mcp:flights skypath:mcp:book_flight',
     'AGENT_MODEL': os.environ.get('AGENT_MODEL', 'gemini-2.5-flash'),
 }
 

@@ -36,16 +36,13 @@ const {
   // exchange (which mints the aud=skypath-mcp-server OBO token) will take it.
   AGENT_TOKEN_AUDIENCE = 'skypath-agent',
   AGENT_SCOPE = 'skypath:agent',
-  // MCP scopes handed to the agent (via the hop-2 exchange):
-  //   BASE     — the always-on search/list scope (session default)
-  //   BOOKING  — the booking capability, added to the session ONLY after the
-  //              person grants it through the OAuth consent popup (CoPilot
-  //              mode; AutoPilot persons never need it — Kong's P1AZ permits
-  //              scope-less book_flight for them)
-  AGENT_MCP_SCOPE_BASE = 'skypath:mcp:flights',
-  AGENT_MCP_SCOPE_BOOKING = 'skypath:mcp:book_flight',
-  // acr_values for the OAuth consent popup (DaVinci policy keyed on
-  // purpose: 'agent-booking-consent'); empty = no acr_values param.
+  // The booking capability consented through the OAuth popup (DaVinci policy
+  // keyed on purpose: 'agent-booking-consent'). Scopes are never granted by
+  // this code: both exchanges request what they hold and PingOne clamps the
+  // mint to the person's consented scopes (PEL) — this var only names which
+  // scope the consent UX is for.
+  AGENT_MCP_BOOKING_SCOPE = 'skypath:mcp:book_flight',
+  // acr_values for the OAuth consent popup; empty = no acr_values param.
   CONSENT_ACR_VALUES = '',
   GOOGLE_APPLICATION_CREDENTIALS_JSON, // GCP SA key (JSON) for the Agent Engine API
 } = process.env;
@@ -100,6 +97,16 @@ async function getGoogleBearer() {
 // RFC 8693: person access token → agent token for the Flights MCP.
 // aud = skypath-agent; the agent re-exchanges it for the MCP-facing token,
 // whose act.sub the MCP server checks against its allowlist.
+//
+// Scope relay: the person token's scopes ride FORWARD through the chain —
+// both exchanges request the scopes they hold (plus the hop scope that
+// drives the aud), and PingOne clamps every mint to what the person
+// actually holds/consented (PEL). Clients relay, the AS decides: a greedy
+// agent requesting more than the person consented gets a narrower token,
+// not an escalation. Downscoping is structural (issuer-side), not a promise
+// in this code. If an exchange client is configured to reject unknown
+// scopes, the fallback retries without the relayed scopes so the live
+// chain can't break — aud isolation still holds.
 let _agentTokenCache = { key: null, token: null, expires: 0 };
 async function exchangeForAgentToken(personToken, { bypassCache = false } = {}) {
   const now = Date.now();
@@ -107,25 +114,39 @@ async function exchangeForAgentToken(personToken, { bypassCache = false } = {}) 
     return _agentTokenCache.token;
   }
   const issuerBase = issuerUrl();
-  const res = await fetch(`${issuerBase}/token`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${Buffer.from(`${EXCHANGE_CLIENT_ID}:${EXCHANGE_CLIENT_SECRET}`).toString('base64')}`,
-    },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
-      subject_token: personToken,
-      // Hop 1 is 1st-party: the person token is PingOne-issued (DaVinci-minted
-      // access token), typed as access_token. PingOne stamps act.sub from this
-      // client's own identity — the BFF as acting intermediary.
-      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
-      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
-      audience: AGENT_TOKEN_AUDIENCE,
-      scope: AGENT_SCOPE,
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
+  // Scopes the person actually holds — read off the access token's claims
+  // (opaque person tokens would relay nothing; the demo mints JWTs).
+  const personScopes = String(decodeJwtPayload(personToken).scope ?? '').split(/\s+/).filter(Boolean);
+  const relayedScopes = [...new Set([...personScopes, AGENT_SCOPE])].join(' ');
+  const doExchange = async (scope) => {
+    const res = await fetch(`${issuerBase}/token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: `Basic ${Buffer.from(`${EXCHANGE_CLIENT_ID}:${EXCHANGE_CLIENT_SECRET}`).toString('base64')}`,
+      },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+        subject_token: personToken,
+        // Hop 1 is 1st-party: the person token is PingOne-issued (DaVinci-minted
+        // access token), typed as access_token. PingOne stamps act.sub from this
+        // client's own identity — the BFF as acting intermediary.
+        subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+        requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+        audience: AGENT_TOKEN_AUDIENCE,
+        scope,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    return res;
+  };
+  let res = await doExchange(relayedScopes);
+  if (!res.ok && relayedScopes !== AGENT_SCOPE) {
+    // Exchange client refused the relayed scopes — retry narrow (pre-relay
+    // behavior) so the chain keeps working; log for the policy author.
+    console.warn('[Exchange] relayed-scope request rejected, retrying with', AGENT_SCOPE);
+    res = await doExchange(AGENT_SCOPE);
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     throw new Error(`agent token exchange failed: ${res.status} ${body.slice(0, 200)}`);
@@ -137,26 +158,6 @@ async function exchangeForAgentToken(personToken, { bypassCache = false } = {}) 
     expires: now + (data.expires_in ?? 3600) * 1000 - 30_000,
   };
   return _agentTokenCache.token;
-}
-
-// Patch the Vertex session's sessionState in place (probe 4 of the P6 plan —
-// an externally PATCHed sessionState must be honored by the next turn). Used
-// by the consent callback to swap in a fresh agent_token + the combined MCP
-// scope after the person grants the booking consent, without creating a new
-// session.
-async function updateAgentSessionState(bearer, sessionId, statePatch) {
-  const url = `${AGENT_API_BASE}/sessions/${encodeURIComponent(sessionId)}?updateMask=sessionState`;
-  const res = await fetch(url, {
-    method: 'PATCH',
-    headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionState: statePatch }),
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`session state update failed: ${res.status} ${body.slice(0, 200)}`);
-  }
-  return res.json();
 }
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -1185,7 +1186,7 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     req.session.agentConsentRedirectUri  = consentRedirectUri;
 
     const nowSec = Math.floor(Date.now() / 1000);
-    const scope = `openid profile ${AGENT_MCP_SCOPE_BOOKING}`;
+    const scope = `openid profile ${AGENT_MCP_BOOKING_SCOPE}`;
     const requestObject = {
       response_type: 'code',
       client_id: PINGONE_BOOKING_CLIENT_ID,
@@ -1200,7 +1201,7 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
       purpose: 'agent-booking-consent',
       // What the person is consenting to + which booking prompted it (pinned
       // to the consent UX — the scope approval is tied to the booking context).
-      consent: { scope: AGENT_MCP_SCOPE_BOOKING, resource: 'skypath-mcp-server' },
+      consent: { scope: AGENT_MCP_BOOKING_SCOPE, resource: 'skypath-mcp-server' },
       booking: bookingContext,
       ...(req.session.tokens?.access_token && {
         on_behalf_of_token: req.session.tokens.access_token,
@@ -1345,10 +1346,6 @@ app.post('/api/agent/sessions', requireApiAuth, async (req, res) => {
           // against any API except the hop-2 exchange.
           pingone_authorization: `Bearer ${agentToken}`,
           skypath_user: req.session.user?.sub ?? null,
-          // The agent's MCP scope starts NARROW (search/list only). The
-          // booking scope is added only after the person grants the OAuth
-          // consent (consent callback PATCHes this with the combined scope).
-          mcp_scope: AGENT_MCP_SCOPE_BASE,
         },
       }),
       signal: AbortSignal.timeout(15000),
@@ -1388,29 +1385,29 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
     const r = resume[0];
     if (r.event_type === 'oauth-consent') {
       // The person just finished the OAuth consent popup for the booking
-      // scope. Granted → mint a FRESH agent token (bypasses the cache so the
-      // hop-2 exchange re-runs and picks up the newly granted scope), patch
-      // the session state in place, and tell the agent to retry the same
-      // book_flight call. Declined → the agent must not retry.
+      // scope. Granted → mint a FRESH agent token (bypasses the cache so
+      // both exchanges re-run with the new consent in place — the PEL grant
+      // makes the booking scope appear on the mint; the AS decides, the
+      // agents only relay), and tell the agent to retry the same book_flight
+      // call. Declined → the agent must not retry.
       if (r.granted) {
         try {
-          const freshToken = await exchangeForAgentToken(req.session.tokens?.access_token, { bypassCache: true });
-          const bearer = await getGoogleBearer();
-          await updateAgentSessionState(bearer, sessionId, {
-            pingone_authorization: `Bearer ${freshToken}`,
-            mcp_scope: `${AGENT_MCP_SCOPE_BASE} ${AGENT_MCP_SCOPE_BOOKING}`,
-          });
+          await exchangeForAgentToken(req.session.tokens?.access_token, { bypassCache: true });
+          // Record-keeping only: the AS already enforced the grant; this is
+          // the session's note of the outcome.
+          req.session.agentBookingConsent = { granted: true, at: Math.floor(Date.now() / 1000) };
           prompt = [
-            'OAuth consent for the booking scope was GRANTED. The agent token and scope have been refreshed in session state.',
+            'OAuth consent for the booking scope was GRANTED. The agent token has been refreshed.',
             'Retry the SAME book_flight call now with the original arguments (no transaction_id).',
             'It will now pass the gateway scope check and return either a confirmed booking or the normal approval challenge.',
           ].join('\n');
-          console.log('[Agent Chat] consent granted — session state patched, resuming booking');
+          console.log('[Agent Chat] consent granted — fresh agent token minted, resuming booking');
         } catch (err) {
-          console.error('[Agent Chat] consent resume state patch failed:', err.message);
+          console.error('[Agent Chat] consent resume token refresh failed:', err.message);
           prompt = 'OAuth consent was granted but the session could not be refreshed. Apologize and ask the person to try the booking again.';
         }
       } else {
+        req.session.agentBookingConsent = { granted: false, at: Math.floor(Date.now() / 1000) };
         prompt = [
           'OAuth consent for the booking scope was DECLINED by the person.',
           'Do NOT retry the booking. Acknowledge it briefly and offer to keep searching instead.',
@@ -1627,7 +1624,7 @@ function detectInsufficientScope(value, depth = 0) {
     return {
       consent_required: true,
       event_type: 'oauth-consent',
-      scope: m ? m[1] : AGENT_MCP_SCOPE_BOOKING,
+      scope: m ? m[1] : AGENT_MCP_BOOKING_SCOPE,
       message: 'SkyPath Agent needs your permission to book flights. Granting adds the booking capability to your agent session — your booking preferences still apply to every flight.',
       challengeKey: 'insufficient-scope',
     };
