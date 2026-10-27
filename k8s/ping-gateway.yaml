@@ -64,10 +64,15 @@ data:
     import org.forgerock.json.JsonValue
     import org.forgerock.util.promise.Promises
 
-    def delegate = args.delegateResolver
-    def expectedAudience = args.expectedAudience as String
+    // args are flattened into individual bindings (not an args map):
+    def delegate = delegateResolver
+    def expectedAudience = expectedAudience as String
 
     def raw = token  // bound: the raw bearer token string
+    // NOTE: ScriptableAccessTokenResolver flattens `args` into individual
+    // script bindings — `delegateResolver` and `expectedAudience` are bound
+    // directly (referencing them via an `args.` map throws
+    // MissingPropertyException).
 
     return delegate.resolve(context, raw).thenAsync { info ->
       def claims = info.asJsonValue()
