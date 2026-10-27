@@ -60,15 +60,17 @@ logger = logging.getLogger('skypath-agent')
 #                       the hop-2 exchange, so the agent can't call any API
 #                       with it directly.
 #   Agent, each turn:   agent_token (subject) + Google OIDC ID token (actor)
-#                          --PingOne RFC 8693 (client #2, scopes
-#                          skypath:mcp:flights skypath:mcp:book_flight)-->
-#                          mcp_token (aud=skypath-mcp-server)
+#                          --PingOne RFC 8693 (client #2, gateway scope)-->
+#                          gw_token (aud=<PingGateway resource URL>)
 #                          — THIS is the OBO: sub=person, act.sub=the Google
-#                          actor identity. The agent requests BOTH scopes
-#                          always; PingOne clamps the mint to what the person
-#                          holds/consented (PEL) — the AS is the only place a
-#                          scope enters the chain, so scope discipline is
-#                          structural, not code review.
+#                          actor identity. The agent requests the gateway
+#                          scope + relays the agent_token's scopes; PingOne
+#                          clamps the mint to what the person holds/consented
+#                          (PEL) — the AS is the only place a scope enters the
+#                          chain, so scope discipline is structural, not code
+#                          review. The GATEWAY then exchanges this token for
+#                          the backend MCP token (aud=skypath-mcp-server) —
+#                          double-hop.
 #
 # The Flights MCP server validates the JWT (issuer, audience) and the act.sub
 # allowlist — the actor identity PingOne mapped in from the Trusted Issuer.
@@ -79,16 +81,18 @@ _TOKEN_ENDPOINT = os.environ.get(
 )
 _EXCHANGE_CLIENT_ID = os.environ.get('MCP_EXCHANGE_CLIENT_ID', '')
 _EXCHANGE_CLIENT_SECRET = os.environ.get('MCP_EXCHANGE_CLIENT_SECRET', '')
-_MCP_URL = os.environ.get('MCP_URL', 'https://skypath-mcp.ping-demos.com/mcp')
-_MCP_AUDIENCE = os.environ.get('MCP_AUDIENCE', 'skypath-mcp-server')
-# This hop's own scope list — the minimum the demo needs. The exchange
-# RELAYS the subject token's scopes on top of these (see
+_MCP_URL = os.environ.get('MCP_URL', 'https://skypath-agent-gw.ping-demos.com/mcp')
+_MCP_AUDIENCE = os.environ.get('MCP_AUDIENCE', 'https://skypath-agent-gw.ping-demos.com/mcp')
+# Gateway-facing scope (the PingGateway Resource the user defines in PingOne).
+# The mint is FOR the gateway; the gateway exchanges it downstream for the
+# backend MCP token (aud=skypath-mcp-server) — double-hop, NotFlux pattern.
+# The exchange RELAYS the subject token's scopes on top of these (see
 # _exchange_for_mcp_token): a scope granted mid-session rides Token 1 →
 # hop 1 → hop 2 without code changes. PingOne clamps every mint to what
 # the person holds/consented (PEL) — the AS is the only place a scope
 # enters the chain; an agent requesting more than consented gets a
 # narrower token, not an escalation.
-_MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:mcp:flights skypath:mcp:book_flight')
+_MCP_SCOPE = os.environ.get('MCP_SCOPE', 'skypath:agent:gw')
 _MODEL = os.environ.get('AGENT_MODEL', 'gemini-2.5-flash')
 
 # Actor assertion: the engine's own Google identity. The metadata server

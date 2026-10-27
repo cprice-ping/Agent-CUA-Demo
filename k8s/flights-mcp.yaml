@@ -35,8 +35,10 @@ spec:
             - name: PORT
               value: "8180"
             - name: PUBLIC_URL
-              # The Kong MCP gateway fronts this server — resource_metadata
-              # must match what Kong advertises, not this pod's service.
+              # Resource identifier advertised in protected-resource metadata.
+              # During the P7 parallel window this stays the Kong host (the
+              # old path still serves); at cutover it flips to
+              # https://skypath-agent-gw.ping-demos.com (the PingGateway host).
               value: https://skypath-mcp.ping-demos.com
             - name: FLIGHTS_API_URL
               value: http://skypath-flights-api.ping-devops-cprice.svc.cluster.local
@@ -116,10 +118,11 @@ metadata:
     cert-manager.io/issuer: letsencrypt-http01-skypath
 spec:
   ingressClassName: nginx-public
-  # NOTE (P6): traffic moves to the Kong MCP gateway at
-  # https://skypath-mcp.ping-demos.com/mcp (cluster-level routing, managed
-  # outside this repo — flag in the runbook when it cuts over). This ingress
-  # keeps the direct host working for local/debug probes until then.
+  # NOTE (P7): public traffic is moving to the PingGateway (Agent Gateway) at
+  # https://skypath-agent-gw.ping-demos.com/mcp — see k8s/ping-gateway.yaml.
+  # The Kong gateway (skypath-mcp.ping-demos.com, cluster-level routing
+  # outside this repo) keeps serving until the new path verifies, then
+  # retires. This ingress keeps the direct host working for debug probes.
   rules:
     - host: flights-mcp.ping-demos.com
       http:

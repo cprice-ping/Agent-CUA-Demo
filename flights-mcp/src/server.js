@@ -8,18 +8,20 @@
 //   aud = MCP_AUDIENCE (skypath-mcp-server)
 //   act.sub = the agent's Google workload identity (must be in AUTHORIZED_ACTORS)
 //   sub = the person (whose booking it is)
-// Policy: the Kong MCP gateway in front of this server owns scope enforcement
-// (skypath:mcp:flights at the edge, skypath:mcp:book_flight on book_flight)
-// with PingOne Authorize decisioning on tool calls. Booking shape — direct
-// (AutoPilot) vs approval_required (CoPilot) — comes from the PDP decision's
-// statements payload; the person's agentPreferences are evaluated inside that
-// policy, not here.
+// Policy: the PingGateway (Agent Gateway) in front of this server owns edge
+// scope enforcement and the per-tool-call PingOne Authorize decision (P1AZ
+// sideband), then exchanges the gateway-facing token for an
+// aud=skypath-mcp-server token before proxying (double-hop — NotFlux-MCP
+// pattern). Booking shape — direct (AutoPilot) vs approval_required
+// (CoPilot) — still comes from this server's own PDP call, whose statements
+// payload carries { booking: ... }; the person's agentPreferences are
+// evaluated inside that policy, not here.
 //
 // Identity seams visible here (demo thesis):
 //   transport  = this server's edge (JWT validation)
 //   delegation = act.sub allowlist (who may act for the person)
 // Policy     = PingOne Authorize via the PDP (mode: direct vs approval_required);
-//              scopes live at the Kong gateway in front of this server
+//              edge scopes + per-tool policy live at the PingGateway in front
 
 import express from 'express';
 import cors from 'cors';
@@ -91,10 +93,12 @@ function currentToken() {
 
 // ─── Identity validation ─────────────────────────────────────────────────────
 // This server verifies WHO the caller is (issuer, audience, actor allowlist).
-// It does NOT enforce scopes: the Kong MCP gateway in front of this server
-// owns scope/policy enforcement with PingOne Authorize — an OBO token arrives
-// pre-validated and policy-controlled, so a PERMIT means the tool call is
-// received here and a DENY means it never is.
+// It does NOT enforce scopes: the PingGateway (Agent Gateway) in front of
+// this server owns scope/policy enforcement with PingOne Authorize, and
+// exchanges the gateway-facing token for an aud=skypath-mcp-server token
+// before proxying — an OBO token arrives pre-validated and policy-controlled,
+// so a PERMIT means the tool call is received here and a DENY means it never
+// is.
 
 function unauthorized(wwwAuthenticate, message) {
   return {

@@ -1,0 +1,349 @@
+# ---------------------------------------------------------------------------
+# PingGateway (Ping Agent Gateway) — ConfigMap, Deployment, Service, Ingress
+# Replaces the Kong MCP gateway in front of skypath-flights-mcp (P7).
+#
+# Public host: https://skypath-agent-gw.ping-demos.com/mcp (parallel to Kong's
+# skypath-mcp.ping-demos.com until the cutover; the Kong routing lives outside
+# this repo).
+#
+# Token flow (double-hop, the NotFlux-MCP pattern — user-proven in this cluster):
+#   Agent --(hop-2 mint: aud=<gateway resource>, gateway scope + relayed scopes)--> PingGateway
+#   PingGateway validates the JWT (McpProtectionFilter, resourceIdPointer /aud)
+#   PingGateway decides the tool call (PingAuthorizeFilter — P1AZ sideband)
+#   PingGateway exchanges for the backend token (OAuth2TokenExchangeFilter:
+#     aud=skypath-mcp-server, MCP scopes — PEL clamps the mint)
+#   PingGateway proxies --> skypath-flights-mcp:80 (path /mcp unchanged)
+#
+# Before applying: create ping-gateway-secrets OUT OF BAND (see
+# k8s/ping-gateway-secret.yaml). DNS for skypath-agent-gw.ping-demos.com must
+# point at the nginx-public ingress LB before cert-manager can solve http-01.
+# ---------------------------------------------------------------------------
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ping-gateway-config
+  namespace: ping-devops-cprice
+data:
+  admin.json: |
+    {
+      "mode": "PRODUCTION",
+      "streamingEnabled": true
+    }
+
+  logback.xml: |
+    <configuration>
+      <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+          <pattern>%d %-5level [%thread] %logger - %msg%n</pattern>
+        </encoder>
+      </appender>
+      <root level="INFO">
+        <appender-ref ref="STDOUT" />
+      </root>
+    </configuration>
+
+  skypath-mcp-proxy.json: |
+    {
+      "name": "skypath-mcp-proxy",
+      "condition": "${find(request.uri.path, '^/mcp')}",
+      "heap": [
+        {
+          "name": "SecretsStore",
+          "type": "SystemAndEnvSecretStore",
+          "config": { "format": "PLAIN" }
+        },
+        {
+          "name": "rsFilter",
+          "type": "OAuth2ResourceServerFilter",
+          "config": {
+            "requireHttps": false,
+            "scopes": [ "&{agentFacingScope}" ],
+            "accessTokenResolver": {
+              "type": "StatelessAccessTokenResolver",
+              "config": {
+                "issuer": "&{authorizationServerUri}",
+                "verificationSecretId": "verify.gateway.token",
+                "secretsProvider": {
+                  "type": "SecretsProvider",
+                  "config": {
+                    "stores": [
+                      {
+                        "type": "JwkSetSecretStore",
+                        "config": {
+                          "jwkUrl": "&{authorizationServerUri}/jwks"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "TokenExchangeEndpointHandler",
+          "type": "Chain",
+          "config": {
+            "filters": [
+              {
+                "name": "TokenExchangeClientBasicAuth",
+                "type": "ClientSecretBasicAuthenticationFilter",
+                "config": {
+                  "clientId": "${env['PINGONE_TE_CLIENT_ID']}",
+                  "clientSecretId": "pingone.te.client.secret",
+                  "secretsProvider": "SecretsStore"
+                }
+              }
+            ],
+            "handler": {
+              "type": "ClientHandler"
+            }
+          }
+        },
+        {
+          "name": "TokenExchangeFailureHandler",
+          "type": "StaticResponseHandler",
+          "config": {
+            "status": 401,
+            "headers": {
+              "Content-Type": [ "application/json" ],
+              "WWW-Authenticate": [ "Bearer error=\"invalid_token\", resource_metadata=\"&{gatewayUrl}/.well-known/oauth-protected-resource/mcp\"" ]
+            },
+            "entity": "{\"error\":\"insufficient_scope\",\"error_description\":\"The gateway could not exchange the presented token for the MCP backend\"}"
+          }
+        },
+        {
+          "name": "P1AZDenyHandler",
+          "type": "StaticResponseHandler",
+          "config": {
+            "status": 403,
+            "headers": {
+              "Content-Type": [ "application/json" ],
+              "WWW-Authenticate": [ "Bearer error=\"insufficient_scope\", error_description=\"The provided access token does not contain required scopes\", scope=\"skypath:mcp:book_flight\", resource_metadata=\"&{gatewayUrl}/.well-known/oauth-protected-resource/mcp\"" ]
+            },
+            "entity": "{\"error\":\"insufficient_scope\",\"error_description\":\"The provided access token does not contain required scopes\",\"scope\":\"skypath:mcp:book_flight\"}"
+          }
+        }
+      ],
+      "properties": {
+        "gatewayUrl": "https://skypath-agent-gw.ping-demos.com",
+        "authorizationServerUri": "https://auth.ping-demos.com/as",
+        "mcpServerUrl": "http://skypath-flights-mcp.ping-devops-cprice.svc.cluster.local",
+        "agentFacingScope": "skypath:agent:gw"
+      },
+      "baseURI": "&{mcpServerUrl}",
+      "handler": {
+        "type": "Chain",
+        "config": {
+          "filters": [
+            {
+              "type": "McpAuditFilter",
+              "config": {
+                "auditService": {
+                  "type": "AuditService",
+                  "config": {
+                    "eventHandlers": [
+                      {
+                        "class": "org.forgerock.audit.handlers.json.JsonAuditEventHandler",
+                        "config": {
+                          "name": "json",
+                          "logDirectory": "&{ig.instance.dir}/audit",
+                          "topics": [ "access", "mcp" ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "type": "McpProtectionFilter",
+              "config": {
+                "resourceId": "&{gatewayUrl}/mcp",
+                "authorizationServerUri": "&{authorizationServerUri}",
+                "resourceServerFilter": "rsFilter",
+                "resourceIdPointer": "/aud",
+                "supportedScopes": [ "&{agentFacingScope}" ]
+              }
+            },
+            {
+              "name": "P1AZPolicyDecision",
+              "type": "PingAuthorizeFilter",
+              "config": {
+                "gatewayServiceUri": "${env['P1AZ_GATEWAY_SERVICE_URI']}",
+                "secretsProvider": "SecretsStore",
+                "gatewayCredentialSecretId": "p1az.gateway.credential",
+                "includeBodyContentTypes": [ "application/json" ]
+              }
+            },
+            {
+              "type": "McpValidationFilter",
+              "config": {
+                "acceptedOrigins": [ "^https://skypath\\.ping-demos\\.com$" ]
+              }
+            },
+            {
+              "name": "GatewayToMcpTokenExchange",
+              "type": "OAuth2TokenExchangeFilter",
+              "config": {
+                "endpoint": "&{authorizationServerUri}/token",
+                "endpointHandler": "TokenExchangeEndpointHandler",
+                "failureHandler": "TokenExchangeFailureHandler",
+                "subjectToken": "${request.headers['Authorization'][0].substring(7)}",
+                "subjectTokenType": "urn:ietf:params:oauth:token-type:access_token",
+                "requestedTokenType": "urn:ietf:params:oauth:token-type:access_token",
+                "scopes": [ "skypath:mcp:flights", "skypath:mcp:book_flight" ],
+                "audience": "skypath-mcp-server"
+              }
+            },
+            {
+              "type": "HeaderFilter",
+              "config": {
+                "messageType": "request",
+                "remove": [ "Authorization" ],
+                "add": {
+                  "Authorization": [ "Bearer ${contexts.oauth2TokenExchange.issuedToken}" ]
+                }
+              }
+            }
+          ],
+          "handler": {
+            "type": "ReverseProxyHandler",
+            "config": {
+              "soTimeout": "30 seconds"
+            }
+          }
+        }
+      }
+    }
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ping-gateway
+  namespace: ping-devops-cprice
+  labels:
+    app: ping-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ping-gateway
+  template:
+    metadata:
+      labels:
+        app: ping-gateway
+    spec:
+      containers:
+        - name: ping-gateway
+          image: docker.io/pricecs/ping-gateway:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: PINGONE_TE_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: ping-gateway-secrets
+                  key: PINGONE_TE_CLIENT_ID
+            - name: PINGONE_TE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ping-gateway-secrets
+                  key: PINGONE_TE_CLIENT_SECRET
+            - name: P1AZ_GATEWAY_SERVICE_URI
+              valueFrom:
+                secretKeyRef:
+                  name: ping-gateway-secrets
+                  key: P1AZ_GATEWAY_SERVICE_URI
+            - name: P1AZ_GATEWAY_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: ping-gateway-secrets
+                  key: P1AZ_GATEWAY_CREDENTIAL
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          volumeMounts:
+            - name: gateway-instance
+              mountPath: /var/gateway
+            - name: gateway-config
+              mountPath: /var/gateway/config/admin.json
+              subPath: admin.json
+            - name: gateway-config
+              mountPath: /var/gateway/config/logback.xml
+              subPath: logback.xml
+            - name: gateway-config
+              mountPath: /var/gateway/config/routes/skypath-mcp-proxy.json
+              subPath: skypath-mcp-proxy.json
+      volumes:
+        - name: gateway-instance
+          emptyDir: {}
+        - name: gateway-config
+          configMap:
+            name: ping-gateway-config
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ping-gateway
+  namespace: ping-devops-cprice
+spec:
+  selector:
+    app: ping-gateway
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+  type: ClusterIP
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ping-gateway
+  namespace: ping-devops-cprice
+  annotations:
+    # namespaced issuer (http-01 via nginx-public) — the cluster issuer only
+    # solves pingidentity.cloud zones via Route53 (same as flights-mcp)
+    cert-manager.io/issuer: letsencrypt-http01-skypath
+    nginx.ingress.kubernetes.io/backend-protocol: HTTP
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx-public
+  tls:
+    - hosts:
+        - skypath-agent-gw.ping-demos.com
+      secretName: skypath-agent-gw-tls
+  rules:
+    - host: skypath-agent-gw.ping-demos.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ping-gateway
+                port:
+                  number: 80

@@ -53,12 +53,15 @@ ENGINE_ENV = {
     # PingOne client for hop 2 (agent_token → MCP token, aud=skypath-mcp-server).
     'MCP_EXCHANGE_CLIENT_ID': os.environ.get('MCP_EXCHANGE_CLIENT_ID', ''),
     'MCP_EXCHANGE_CLIENT_SECRET': os.environ.get('MCP_EXCHANGE_CLIENT_SECRET', ''),
-    'MCP_URL': 'https://skypath-mcp.ping-demos.com/mcp',
-    'MCP_AUDIENCE': 'skypath-mcp-server',
-    # Both scopes always requested; PingOne clamps the mint to the person's
-    # consented scopes (PEL) — the AS is the only place a scope enters the
-    # chain, so the engine never decides scope.
-    'MCP_SCOPE': 'skypath:mcp:flights skypath:mcp:book_flight',
+    'MCP_URL': 'https://skypath-agent-gw.ping-demos.com/mcp',
+    # The gateway-facing Resource aud — the mint is FOR the PingGateway,
+    # which exchanges it downstream for the backend MCP token (double-hop).
+    'MCP_AUDIENCE': 'https://skypath-agent-gw.ping-demos.com/mcp',
+    # Gateway-facing scope (the PingGateway Resource); the engine relays the
+    # agent_token's scopes on top, and PingOne clamps the mint to the
+    # person's consented scopes (PEL) — the AS is the only place a scope
+    # enters the chain, so the engine never decides scope.
+    'MCP_SCOPE': 'skypath:agent:gw',
     'AGENT_MODEL': os.environ.get('AGENT_MODEL', 'gemini-2.5-flash'),
 }
 
