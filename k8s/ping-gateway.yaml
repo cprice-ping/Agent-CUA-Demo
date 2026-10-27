@@ -130,7 +130,8 @@ data:
         "gatewayUrl": "https://skypath-agent-gw.ping-demos.com",
         "authorizationServerUri": "https://auth.ping-demos.com/as",
         "mcpServerUrl": "http://skypath-flights-mcp.ping-devops-cprice.svc.cluster.local",
-        "agentFacingScope": "skypath:agent:gw"
+        "agentFacingScope": "skypath:agent:gw",
+        "p1azGatewayServiceUri": "${env['P1AZ_GATEWAY_SERVICE_URI']}"
       },
       "baseURI": "&{mcpServerUrl}",
       "handler": {
@@ -171,7 +172,7 @@ data:
               "name": "P1AZPolicyDecision",
               "type": "PingAuthorizeFilter",
               "config": {
-                "gatewayServiceUri": "${env['P1AZ_GATEWAY_SERVICE_URI']}",
+                "gatewayServiceUri": "&{p1azGatewayServiceUri}",
                 "secretsProvider": "SecretsStore",
                 "gatewayCredentialSecretId": "p1az.gateway.credential",
                 "includeBodyContentTypes": [ "application/json" ]
