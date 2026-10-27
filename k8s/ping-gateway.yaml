@@ -43,6 +43,50 @@ data:
       </root>
     </configuration>
 
+  AudNormalizing.groovy: |
+    /*
+     * ScriptableAccessTokenResolver — normalizes the `aud` claim to a scalar.
+     *
+     * PingOne mints `aud` as an ARRAY (a byproduct of multi-scope token
+     * exchange on a single TE client). McpProtectionFilter compares the
+     * claim at resourceIdPointer (/aud) for STRING EQUALITY against
+     * resourceId, so an array fails the check even when the expected value
+     * is the sole element.
+     *
+     * This resolver delegates verification (JWKS signature, issuer, expiry)
+     * to the stateless resolver named by args.delegateResolver, then
+     * rebuilds the AccessTokenInfo with `aud` reduced to its first element
+     * so the equality check passes. The expected audience must be present
+     * in the array or the resolve fails (fail-closed).
+     */
+    import org.forgerock.http.oauth2.AccessTokenInfo
+    import org.forgerock.http.oauth2.AccessTokenException
+    import org.forgerock.json.JsonValue
+    import org.forgerock.util.promise.Promises
+
+    def delegate = args.delegateResolver
+    def expectedAudience = args.expectedAudience as String
+
+    def raw = token  // bound: the raw bearer token string
+
+    return delegate.resolve(context, raw).thenAsync { info ->
+      def claims = info.asJsonValue()
+      def aud = claims.get('aud')
+      if (aud != null && aud.isList()) {
+        def values = aud.asList()*.toString()
+        if (!values.contains(expectedAudience)) {
+          return Promises.newFailedPromise(new AccessTokenException(
+            "aud claim ${values} does not contain the expected resource ${expectedAudience}"))
+        }
+        def rebuilt = new JsonValue(new LinkedHashMap(claims.asMap()))
+        rebuilt.put('aud', values.first())
+        def normalized = new AccessTokenInfo(rebuilt, info.getToken(), info.getScopes(), info.getExpiresAt())
+        logger.info("AudNormalizing: aud array ${values} → scalar '${values.first()}'")
+        return Promises.newResultPromise(normalized)
+      }
+      return Promises.newResultPromise(info)
+    }
+
   skypath-mcp-proxy.json: |
     {
       "name": "skypath-mcp-proxy",
@@ -54,31 +98,45 @@ data:
           "config": { "format": "PLAIN" }
         },
         {
+          "name": "StatelessResolver",
+          "type": "StatelessAccessTokenResolver",
+          "config": {
+            "issuer": "&{authorizationServerUri}",
+            "verificationSecretId": "verify.gateway.token",
+            "secretsProvider": {
+              "type": "SecretsProvider",
+              "config": {
+                "stores": [
+                  {
+                    "type": "JwkSetSecretStore",
+                    "config": {
+                      "jwkUrl": "&{authorizationServerUri}/jwks"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "name": "AudNormalizingResolver",
+          "type": "ScriptableAccessTokenResolver",
+          "config": {
+            "type": "application/x-groovy",
+            "file": "AudNormalizing.groovy",
+            "args": {
+              "delegateResolver": "StatelessResolver",
+              "expectedAudience": "&{gatewayUrl}/mcp"
+            }
+          }
+        },
+        {
           "name": "rsFilter",
           "type": "OAuth2ResourceServerFilter",
           "config": {
             "requireHttps": false,
             "scopes": [ "&{agentFacingScope}" ],
-            "accessTokenResolver": {
-              "type": "StatelessAccessTokenResolver",
-              "config": {
-                "issuer": "&{authorizationServerUri}",
-                "verificationSecretId": "verify.gateway.token",
-                "secretsProvider": {
-                  "type": "SecretsProvider",
-                  "config": {
-                    "stores": [
-                      {
-                        "type": "JwkSetSecretStore",
-                        "config": {
-                          "jwkUrl": "&{authorizationServerUri}/jwks"
-                        }
-                      }
-                    ]
-                  }
-                }
-              }
-            }
+            "accessTokenResolver": "AudNormalizingResolver"
           }
         },
         {
@@ -291,6 +349,9 @@ spec:
             - name: gateway-config
               mountPath: /var/gateway/config/logback.xml
               subPath: logback.xml
+            - name: gateway-config
+              mountPath: /var/gateway/scripts/groovy/AudNormalizing.groovy
+              subPath: AudNormalizing.groovy
             - name: gateway-config
               mountPath: /var/gateway/config/routes/skypath-mcp-proxy.json
               subPath: skypath-mcp-proxy.json
