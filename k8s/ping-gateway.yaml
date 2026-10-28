@@ -22,7 +22,6 @@
 # k8s/ping-gateway-secret.yaml). DNS for skypath-agent-gw.ping-demos.com must
 # point at the nginx-public ingress LB before cert-manager can solve http-01.
 # ---------------------------------------------------------------------------
-
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -65,6 +64,78 @@ data:
         }
       }
     }
+  McpDenyTranslator.groovy: |
+    /*
+     * ScriptableFilter — translate P1AZ's HTTP 403 (OAuth insufficient_scope deny,
+     * RFC 6750 shape) into a JSON-RPC error response, so MCP clients see it as a
+     * TOOL error rather than a transport failure.
+     *
+     * Why: the MCP SDK's HTTP client raises on HTTP error statuses mid-session,
+     * which crashes the agent's turn — the model never sees the challenge and
+     * cannot emit the consent marker. JSON-RPC errors flow back through the MCP
+     * SDK as tool-level errors the model can read.
+     *
+     * Position: BEFORE PingAuthorizeFilter — IG filters wrap next.handle(), so
+     * this script sees the response the sideband reject produced.
+     *
+     * Only 403s are translated; 401s stay untouched so the OAuth discovery flow
+     * (401 + WWW-Authenticate at session establishment) keeps working per the
+     * MCP authorization spec.
+     */
+    import org.forgerock.http.protocol.Response
+    import org.forgerock.http.protocol.Status
+
+    def resourceId = 'https://skypath-agent-gw.ping-demos.com/mcp'  // static demo value (Scriptable args do not resolve &{} property bindings)
+
+    def response = next.handle(context, request)
+
+    if (response.status.code == 403) {
+        def challenge = response.headers['WWW-Authenticate']?.firstValue ?: ''
+        def body = ''
+        try { body = response.entity.getString() ?: '' } catch (ignored) {}
+
+        def scope = null
+        def sm = (challenge =~ /scope="([^"]+)"/)
+        if (sm.find()) scope = sm.group(1)
+        if (!scope) {
+            def bm = (body =~ /"scope"\s*:\s*"([^"]+)"/)
+            if (bm.find()) scope = bm.group(1)
+        }
+        if (!scope) scope = 'skypath:mcp:book_flight'
+
+        def rpcId = null
+        try {
+            def reqBody = request.entity.getString()
+            def im = (reqBody =~ /"id"\s*:\s*(\d+|"[^"]*")/)
+            if (im.find()) {
+                def raw = im.group(1)
+                rpcId = raw.startsWith('"') ? raw.replaceAll('"', '') : (raw as Integer)
+            }
+        } catch (ignored) {}
+
+        // id echoes the request id; null when undetectable (valid per JSON-RPC 2.0)
+        def errorBody = groovy.json.JsonOutput.toJson([
+            jsonrpc: '2.0',
+            id     : rpcId,
+            error  : [
+                code   : -32002,
+                message: 'insufficient_scope',
+                data   : [
+                    scope            : scope,
+                    www_authenticate : challenge,
+                    resource_metadata: resourceId,
+                    error_description: 'The provided access token does not contain required scopes'
+                ]
+            ]
+        ])
+
+        def translated = new Response(Status.OK)
+        translated.headers.put('Content-Type', 'application/json')
+        translated.entity.setString(errorBody)
+        logger.info('McpDenyTranslator: 403 -> JSON-RPC error (scope=' + scope + ')')
+        return translated
+    }
+    return response
   skypath-mcp-proxy.json: |
     {
       "name": "skypath-mcp-proxy",
@@ -148,7 +219,8 @@ data:
         "authorizationServerUri": "https://auth.ping-demos.com/as",
         "mcpServerUrl": "http://skypath-flights-mcp.ping-devops-cprice.svc.cluster.local",
         "agentFacingScope": "skypath:agent:gw",
-        "p1azGatewayServiceUri": "${env['P1AZ_GATEWAY_SERVICE_URI']}"
+        "p1azGatewayServiceUri": "${env['P1AZ_GATEWAY_SERVICE_URI']}",
+        "mcpResourceId": "https://skypath-agent-gw.ping-demos.com/mcp"
       },
       "baseURI": "&{mcpServerUrl}",
       "handler": {
@@ -176,6 +248,14 @@ data:
                     ]
                   }
                 }
+              }
+            },
+            {
+              "name": "McpDenyTranslator",
+              "type": "ScriptableFilter",
+              "config": {
+                "type": "application/x-groovy",
+                "file": "McpDenyTranslator.groovy"
               }
             },
             {
@@ -317,6 +397,9 @@ spec:
         - name: gateway-config
           mountPath: /var/gateway/config/routes/skypath-mcp-wellknown.json
           subPath: skypath-mcp-wellknown.json
+        - name: gateway-config
+          mountPath: /var/gateway/scripts/groovy/McpDenyTranslator.groovy
+          subPath: McpDenyTranslator.groovy
       volumes:
       - name: gateway-instance
         emptyDir: {}
