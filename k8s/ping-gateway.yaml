@@ -75,30 +75,33 @@ data:
      * cannot emit the consent marker. JSON-RPC errors flow back through the MCP
      * SDK as tool-level errors the model can read.
      *
-     * Position: BEFORE PingAuthorizeFilter — IG filters wrap next.handle(), so
-     * this script sees the response the sideband reject produced.
+     * Position: BEFORE PingAuthorizeFilter — this script wraps next.handle() and
+     * post-processes the response it produces (sideband reject included).
      *
      * Only 403s are translated; 401s stay untouched so the OAuth discovery flow
      * (401 + WWW-Authenticate at session establishment) keeps working per the
      * MCP authorization spec.
+     *
+     * NOTE: never block the vert.x event loop — next.handle() returns a
+     * Promise<Response>, and the translation runs in a .thenAsync continuation.
      */
     import org.forgerock.http.protocol.Response
     import org.forgerock.http.protocol.Status
+    import org.forgerock.util.promise.Promise
+    import org.forgerock.util.promise.Promises
 
-    def resourceId = mcpResourceId as String
+    def resourceId = 'https://skypath-agent-gw.ping-demos.com/mcp'  // static (Scriptable args do not resolve &{} bindings)
 
-    // next.handle() returns a Promise<Response> in the ScriptableFilter context
     def promise = next.handle(context, request)
-    def response
-    try {
-        response = promise.getOrThrow()  // ScriptableFilter already runs async; blocking here is bounded by the handler's own promise
-    } catch (Exception e) {
-        logger.warn('McpDenyTranslator: downstream handler failed: ' + e.getMessage())
-        throw e
-    }
 
-    if (response.status.code == 403) {
-        def challenge = response.headers['WWW-Authenticate']?.firstValue ?: ''
+    return promise.thenAsync(new AsyncFunction<Response, Response, Exception>() {
+      @Override
+      Promise<Response, Exception> apply(Response response) {
+        if (response == null || response.status.code != 403) {
+          return Promises.newResultPromise(response)
+        }
+        def challenge = ''
+        try { challenge = response.headers.getFirst('WWW-Authenticate') ?: '' } catch (ignored) {}
         def body = ''
         try { body = response.entity.getString() ?: '' } catch (ignored) {}
 
@@ -106,44 +109,43 @@ data:
         def sm = (challenge =~ /scope="([^"]+)"/)
         if (sm.find()) scope = sm.group(1)
         if (!scope) {
-            def bm = (body =~ /"scope"\s*:\s*"([^"]+)"/)
-            if (bm.find()) scope = bm.group(1)
+          def bm = (body =~ /"scope"\s*:\s*"([^"]+)"/)
+          if (bm.find()) scope = bm.group(1)
         }
         if (!scope) scope = 'skypath:mcp:book_flight'
 
         def rpcId = null
         try {
-            def reqBody = request.entity.getString()
-            def im = (reqBody =~ /"id"\s*:\s*(\d+|"[^"]*")/)
-            if (im.find()) {
-                def raw = im.group(1)
-                rpcId = raw.startsWith('"') ? raw.replaceAll('"', '') : (raw as Integer)
-            }
+          def reqBody = request.entity.getString()
+          def im = (reqBody =~ /"id"\s*:\s*(\d+|"[^"]*")/)
+          if (im.find()) {
+            def raw = im.group(1)
+            rpcId = raw.startsWith('"') ? raw.replaceAll('"', '') : (raw as Integer)
+          }
         } catch (ignored) {}
 
-        // id echoes the request id; null when undetectable (valid per JSON-RPC 2.0)
         def errorBody = groovy.json.JsonOutput.toJson([
-            jsonrpc: '2.0',
-            id     : rpcId,
-            error  : [
-                code   : -32002,
-                message: 'insufficient_scope',
-                data   : [
-                    scope            : scope,
-                    www_authenticate : challenge,
-                    resource_metadata: resourceId,
-                    error_description: 'The provided access token does not contain required scopes'
-                ]
+          jsonrpc: '2.0',
+          id     : rpcId,
+          error  : [
+            code   : -32002,
+            message: 'insufficient_scope',
+            data   : [
+              scope            : scope,
+              www_authenticate : challenge,
+              resource_metadata: resourceId,
+              error_description: 'The provided access token does not contain required scopes'
             ]
+          ]
         ])
 
         def translated = new Response(Status.OK)
         translated.headers.put('Content-Type', 'application/json')
         translated.entity.setString(errorBody)
         logger.info('McpDenyTranslator: 403 -> JSON-RPC error (scope=' + scope + ')')
-        return translated
-    }
-    return response
+        return Promises.newResultPromise(translated)
+      }
+    })
   skypath-mcp-proxy.json: |
     {
       "name": "skypath-mcp-proxy",
