@@ -159,8 +159,8 @@ data:
      * Fails closed (5xx/401 JSON) if misconfigured or the exchange fails. The
      * inbound token is never forwarded to the backend.
      *
-     * ASYNC: never block the vert.x event loop — both next.handle() and
-     * http.send() return Promises, chained with thenAsync throughout.
+     * ASYNC: never block the vert.x event loop — next.handle(), http.send() and
+     * entity reads all chain through promises (getStringAsync()).
      *
      * Bindings (args flattened): tokenEndpoint, clientId, clientSecret (env
      * expressions), hopScopes (this hop's own scope list, space-separated).
@@ -197,7 +197,9 @@ data:
     }
     def subjectToken = incomingAuth.substring(7)
 
-    // Relay: decode the subject token's scope claim (JWTs only; opaque → empty)
+    // Relay: decode the subject token's scope claim (JWTs only; opaque → empty).
+    // Decoding the payload is pure string/base64 work on an already-received
+    // header value — safe on the event loop.
     def subjectScopes = []
     try {
       def parts = subjectToken.split('\\.')
@@ -228,22 +230,24 @@ data:
       '&scope=' + URLEncoder.encode(scopeParam, 'UTF-8')
     )
 
-    // ASYNC: send the TE, then process the mint in a continuation.
+    // ASYNC end to end: send → read body via getStringAsync → process → proxy.
     return http.send(te).thenAsync({ teResponse ->
       if (teResponse.status.code != 200) {
         logger.error("Hop3TokenExchange: PingOne returned ${teResponse.status.code}")
         return Promises.newResultPromise(jsonResponse(502,
           '{"error":"insufficient_scope","error_description":"The gateway could not exchange the presented token for the MCP backend"}'))
       }
-      def minted = new JsonSlurper().parseText(teResponse.entity.getString())
-      def issuedToken = minted?.access_token
-      if (!issuedToken) {
-        return Promises.newResultPromise(jsonResponse(502,
-          '{"error":"insufficient_scope","error_description":"The token exchange returned no access token"}'))
-      }
-      // Overwrite — never forward the inbound token to the backend
-      request.headers.put('Authorization', 'Bearer ' + issuedToken)
-      return next.handle(context, request)
+      return teResponse.entity.getStringAsync().thenAsync({ bodyText ->
+        def minted = new JsonSlurper().parseText(bodyText)
+        def issuedToken = minted?.access_token
+        if (!issuedToken) {
+          return Promises.newResultPromise(jsonResponse(502,
+            '{"error":"insufficient_scope","error_description":"The token exchange returned no access token"}'))
+        }
+        // Overwrite — never forward the inbound token to the backend
+        request.headers.put('Authorization', 'Bearer ' + issuedToken)
+        return next.handle(context, request)
+      })
     })
   skypath-mcp-proxy.json: |
     {
