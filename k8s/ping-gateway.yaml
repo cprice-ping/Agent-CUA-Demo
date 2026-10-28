@@ -85,9 +85,17 @@ data:
     import org.forgerock.http.protocol.Response
     import org.forgerock.http.protocol.Status
 
-    def resourceId = 'https://skypath-agent-gw.ping-demos.com/mcp'  // static demo value (Scriptable args do not resolve &{} property bindings)
+    def resourceId = mcpResourceId as String
 
-    def response = next.handle(context, request)
+    // next.handle() returns a Promise<Response> in the ScriptableFilter context
+    def promise = next.handle(context, request)
+    def response
+    try {
+        response = promise.getOrThrow()  // ScriptableFilter already runs async; blocking here is bounded by the handler's own promise
+    } catch (Exception e) {
+        logger.warn('McpDenyTranslator: downstream handler failed: ' + e.getMessage())
+        throw e
+    }
 
     if (response.status.code == 403) {
         def challenge = response.headers['WWW-Authenticate']?.firstValue ?: ''
