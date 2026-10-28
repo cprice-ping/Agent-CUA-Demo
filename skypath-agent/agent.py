@@ -185,10 +185,14 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
         f'{_EXCHANGE_CLIENT_ID}:{_EXCHANGE_CLIENT_SECRET}'.encode()
     ).decode()
 
-    # Relay: subject scopes on top of this hop's own scope list. A scope
-    # granted mid-session rides Token 1 → hop 1 → hop 2 because every hop
-    # asks for everything it holds.
-    relayed = sorted(set(_MCP_SCOPE.split()) | set(_decode_jwt_scopes(agent_token)))
+    # Relay-with-swap: the person's original scopes ride through untouched,
+    # but the PREVIOUS hop's aud-driving scope (skypath:agent) is swapped for
+    # this hop's (skypath:agent:gw) — keeping skypath:agent on the gateway
+    # token would over-scope the aud chain (that scope names a hop, not a
+    # permission). The AS (PEL) still clamps the mint to consented scopes.
+    subject_scopes = set(_decode_jwt_scopes(agent_token))
+    subject_scopes.discard('skypath:agent')
+    relayed = sorted(subject_scopes | set(_MCP_SCOPE.split()))
     scope = ' '.join(relayed)
 
     payload: dict[str, str] = {

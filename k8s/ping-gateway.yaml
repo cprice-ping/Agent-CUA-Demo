@@ -152,7 +152,8 @@ data:
      *
      * Replaces the declarative OAuth2TokenExchangeFilter so the requested scope
      * is DYNAMIC: the subject token's `scope` claim is decoded and RELAYED onto
-     * the mint request, unioned with this hop's own aud-driving scope. Nothing
+     * the mint request, with the previous hop's scope SWAPPED for this hop's.
+     * Nothing
      * static: skypath:mcp:book_flight only rides the mint if the person actually
      * holds it (post-consent) — clients relay, the AS (PEL) decides.
      *
@@ -211,9 +212,14 @@ data:
       }
     } catch (ignored) { /* opaque or malformed — relay nothing extra */ }
 
-    def requested = new LinkedHashSet<String>(hopScopes)
-    requested.addAll(subjectScopes)
-    def scopeParam = requested.join(' ')
+    // Relay-with-SWAP: the person's original scopes ride through untouched, but
+    // the PREVIOUS hop's aud-driving scope (skypath:agent:gw) is swapped for this
+    // hop's (hopScopes) — keeping skypath:agent:gw on the backend token would
+    // over-scope the aud chain. The AS (PEL) still clamps the mint.
+    def swapped = new LinkedHashSet<String>(subjectScopes)
+    swapped.removeAll(['skypath:agent:gw'])
+    swapped.addAll(hopScopes)
+    def scopeParam = swapped.join(' ')
     logger.info("Hop3TokenExchange: requested scope='${scopeParam}' (hop=${hopScopes.join(' ')}, relayed=${subjectScopes.join(' ')})")
 
     def te = new Request()
