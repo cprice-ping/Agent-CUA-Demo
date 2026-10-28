@@ -185,13 +185,14 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
         f'{_EXCHANGE_CLIENT_ID}:{_EXCHANGE_CLIENT_SECRET}'.encode()
     ).decode()
 
-    # Relay-with-swap: the person's original scopes ride through untouched,
-    # but the PREVIOUS hop's aud-driving scope (skypath:agent) is swapped for
-    # this hop's (skypath:agent:gw) — keeping skypath:agent on the gateway
-    # token would over-scope the aud chain (that scope names a hop, not a
-    # permission). The AS (PEL) still clamps the mint to consented scopes.
-    subject_scopes = set(_decode_jwt_scopes(agent_token))
-    subject_scopes.discard('skypath:agent')
+    # Relay-with-swap: ONLY the MCP tool scopes the subject carries
+    # (skypath:mcp:* — the booking capability consented on the dedicated MCP
+    # app) ride forward; the PREVIOUS hop's aud-driving scope (skypath:agent)
+    # is swapped for this hop's (skypath:agent:gw). Person P1 API scopes
+    # never enter the chain — PingOne can't mix them with custom-resource
+    # scopes on one mint (that's what broke the full-relay TE1). The AS (PEL)
+    # still clamps the mint to consented scopes.
+    subject_scopes = {s for s in _decode_jwt_scopes(agent_token) if s.startswith('skypath:mcp:')}
     relayed = sorted(subject_scopes | set(_MCP_SCOPE.split()))
     scope = ' '.join(relayed)
 

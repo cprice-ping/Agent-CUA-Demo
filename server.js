@@ -42,6 +42,14 @@ const {
   // mint to the person's consented scopes (PEL) — this var only names which
   // scope the consent UX is for.
   AGENT_MCP_BOOKING_SCOPE = 'skypath:mcp:book_flight',
+  // Dedicated MCP-scopes OIDC app. PingOne can't mint one token carrying both
+  // P1 API scopes (p1:*) and custom-resource scopes — so the booking
+  // capability (AGENT_MCP_BOOKING_SCOPE) is consented and held on THIS app's
+  // token, never on the person sign-in token. Its token set is the chain's
+  // TE1 subject post-consent (session.mcpTokens); pre-consent the chain runs
+  // off the person token with no MCP scopes to relay.
+  PINGONE_MCP_CLIENT_ID,
+  PINGONE_MCP_CLIENT_SECRET,
   // acr_values for the OAuth consent popup; empty = no acr_values param.
   CONSENT_ACR_VALUES = '',
   GOOGLE_APPLICATION_CREDENTIALS_JSON, // GCP SA key (JSON) for the Agent Engine API
@@ -98,26 +106,27 @@ async function getGoogleBearer() {
 // aud = skypath-agent; the agent re-exchanges it for the MCP-facing token,
 // whose act.sub the MCP server checks against its allowlist.
 //
-// Scope relay: the person token's scopes ride FORWARD through the chain —
-// both exchanges request the scopes they hold (plus the hop scope that
-// drives the aud), and PingOne clamps every mint to what the person
-// actually holds/consented (PEL). Clients relay, the AS decides: a greedy
-// agent requesting more than the person consented gets a narrower token,
-// not an escalation. Downscoping is structural (issuer-side), not a promise
-// in this code. If an exchange client is configured to reject unknown
-// scopes, the fallback retries without the relayed scopes so the live
-// chain can't break — aud isolation still holds.
+// Scope relay: the subject's MCP tool scopes (skypath:mcp:* — post-consent,
+// from the dedicated MCP app's token) ride FORWARD through the chain — each
+// exchange requests them plus the hop scope that drives the aud, and PingOne
+// clamps every mint (PEL). The person's P1 API scopes (p1:*) never enter the
+// chain: PingOne can't mix P1 scopes with custom-resource scopes on one mint.
 let _agentTokenCache = { key: null, token: null, expires: 0 };
-async function exchangeForAgentToken(personToken, { bypassCache = false } = {}) {
+async function exchangeForAgentToken(subjectToken, { bypassCache = false } = {}) {
   const now = Date.now();
-  if (!bypassCache && _agentTokenCache.key === personToken && _agentTokenCache.token && now < _agentTokenCache.expires) {
+  if (!bypassCache && _agentTokenCache.key === subjectToken && _agentTokenCache.token && now < _agentTokenCache.expires) {
     return _agentTokenCache.token;
   }
   const issuerBase = issuerUrl();
-  // Scopes the person actually holds — read off the access token's claims
-  // (opaque person tokens would relay nothing; the demo mints JWTs).
-  const personScopes = String(decodeJwtPayload(personToken).scope ?? '').split(/\s+/).filter(Boolean);
-  const relayedScopes = [...new Set([...personScopes, AGENT_SCOPE])].join(' ');
+  // Relay = ONLY the MCP tool scopes the subject carries (post-consent, the
+  // dedicated MCP app's token holds skypath:mcp:book_flight). The person's
+  // P1 API scopes (p1:*) must NOT enter the chain — PingOne can't mix P1
+  // scopes with custom-resource scopes on one mint, which is exactly what
+  // broke the full-relay TE1. Pre-consent the filter yields nothing and the
+  // request is just AGENT_SCOPE (skypath:agent), driving aud=skypath-agent.
+  const MCP_CHAIN_PREFIX = 'skypath:mcp:';
+  const subjectScopes = String(decodeJwtPayload(subjectToken).scope ?? '').split(/\s+/).filter(Boolean);
+  const relayedScopes = [...new Set([...subjectScopes.filter(s => s.startsWith(MCP_CHAIN_PREFIX)), AGENT_SCOPE])].join(' ');
   const doExchange = async (scope) => {
     const res = await fetch(`${issuerBase}/token`, {
       method: 'POST',
@@ -127,7 +136,7 @@ async function exchangeForAgentToken(personToken, { bypassCache = false } = {}) 
       },
       body: new URLSearchParams({
         grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
-        subject_token: personToken,
+        subject_token: subjectToken,
         // Hop 1 is 1st-party: the person token is PingOne-issued (DaVinci-minted
         // access token), typed as access_token. PingOne stamps act.sub from this
         // client's own identity — the BFF as acting intermediary.
@@ -142,8 +151,8 @@ async function exchangeForAgentToken(personToken, { bypassCache = false } = {}) 
   };
   let res = await doExchange(relayedScopes);
   if (!res.ok && relayedScopes !== AGENT_SCOPE) {
-    // Exchange client refused the relayed scopes — retry narrow (pre-relay
-    // behavior) so the chain keeps working; log for the policy author.
+    // Exchange client refused the relayed scopes — retry with just this hop's
+    // own scope so the chain keeps working; log for the policy author.
     console.warn('[Exchange] relayed-scope request rejected, retrying with', AGENT_SCOPE);
     res = await doExchange(AGENT_SCOPE);
   }
@@ -153,11 +162,20 @@ async function exchangeForAgentToken(personToken, { bypassCache = false } = {}) 
   }
   const data = await res.json();
   _agentTokenCache = {
-    key: personToken,
+    key: subjectToken,
     token: data.access_token,
     expires: now + (data.expires_in ?? 3600) * 1000 - 30_000,
   };
   return _agentTokenCache.token;
+}
+
+// TE1 subject selection: the chain's subject token is the MCP app's token
+// once consent exists (it holds skypath:mcp:book_flight for the relay);
+// pre-consent it falls back to the person sign-in token (no MCP scopes to
+// relay — searches still work, booking hits the 403 → consent flow). Both
+// carry the same person sub, so hops 2/3 are identical either way.
+function agentChainSubjectToken(req) {
+  return req.session.mcpTokens?.access_token ?? req.session.tokens?.access_token ?? null;
 }
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -364,6 +382,26 @@ async function getBookingOidcClient() {
   });
 
   return _bookingOidcClient;
+}
+
+// Dedicated MCP-scopes OIDC app (PINGONE_MCP_CLIENT_ID): the only place the
+// booking capability (skypath:mcp:book_flight) is consented and held. Its
+// tokens carry NO P1 API scopes, so nothing conflicts with the custom
+// resource scopes — and post-consent its token set is the TE1 subject.
+let _mcpOidcClient = null;
+async function getMcpOidcClient() {
+  if (_mcpOidcClient) return _mcpOidcClient;
+
+  const issuer = await Issuer.discover(issuerUrl());
+
+  _mcpOidcClient = new issuer.Client({
+    client_id: PINGONE_MCP_CLIENT_ID,
+    ...(PINGONE_MCP_CLIENT_SECRET && { client_secret: PINGONE_MCP_CLIENT_SECRET }),
+    response_types: ['code'],
+    token_endpoint_auth_method: PINGONE_MCP_CLIENT_SECRET ? 'client_secret_basic' : 'none',
+  });
+
+  return _mcpOidcClient;
 }
 
 // ─── Auth guard ───────────────────────────────────────────────────────────────
@@ -1157,10 +1195,12 @@ app.get('/agent-approval-callback', async (req, res) => {
 // ─── Agent booking consent (OAuth consent leg — the one-time capability) ─────
 // CoPilot-mode persons grant (or decline) the skypath:mcp:book_flight scope
 // once, through a DaVinci OAuth Consent policy (purpose:
-// 'agent-booking-consent'). The grant is a STEP-UP on the person's own
-// session: the APP client re-runs authorize with its normal scopes plus the
-// booking scope, and the resulting person token (same azp) replaces Token 1
-// — the relay then carries the scope through TE1 → TE2 → TE3. This is the
+// 'agent-booking-consent'). The consent runs on the DEDICATED MCP-scopes app
+// (PINGONE_MCP_CLIENT_ID): PingOne can't mint one token holding both P1 API
+// scopes (p1:*) and custom-resource scopes, so the booking capability lives
+// on this app's token — which becomes the chain's TE1 subject (Token MCP).
+// The person session's own token set (session.tokens, P1 scopes) is left
+// untouched — it keeps driving MyAccount/preferences/profile. This is the
 // CAPABILITY grant — distinct from the per-booking HITL approval above,
 // which still runs for every CoPilot booking. AutoPilot persons never see
 // this: P1AZ permits scope-less book_flight for them. ReadOnly persons are
@@ -1170,8 +1210,8 @@ app.get('/agent-approval-callback', async (req, res) => {
 // the consent UX so the person sees WHICH booking the agent wants to make) —
 // validated loosely, never sent to the flights API.
 app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
-  if (!PINGONE_CLIENT_ID) {
-    return res.status(503).json({ error: 'Sign-in authorization is not configured' });
+  if (!PINGONE_MCP_CLIENT_ID) {
+    return res.status(503).json({ error: 'Agent booking consent is not configured (PINGONE_MCP_CLIENT_ID missing)' });
   }
   const raw = req.body?.booking_context;
   const bookingContext = raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -1179,13 +1219,11 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     : {};
 
   try {
-    // The consent is a STEP-UP on the person's own session: same app client
-    // (PINGONE_CLIENT_ID) that signed them in, same scopes PLUS the booking
-    // scope. The minted token replaces the session's Token 1 with the
-    // consented scope riding in it — then the existing relay (TE1 → TE2 →
-    // TE3) carries it to the MCP tool. The booking client is NOT involved:
-    // consent belongs to the person's identity, not a second client's.
-    const client = await getOidcClient();
+    // The consent authorizes the DEDICATED MCP app for the booking scope
+    // (only that scope — no P1 scopes to mix). The minted token set is stored
+    // separately (session.mcpTokens) and becomes the TE1 subject: the relay
+    // carries skypath:mcp:book_flight through TE1 → TE2 → TE3 to the tool.
+    const client = await getMcpOidcClient();
     const codeVerifier  = generators.codeVerifier();
     const codeChallenge = generators.codeChallenge(codeVerifier);
     const state         = generators.state();
@@ -1196,13 +1234,12 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     req.session.agentConsentRedirectUri  = consentRedirectUri;
 
     const nowSec = Math.floor(Date.now() / 1000);
-    // The app's sign-in scopes + the booking capability. Everything except
-    // the booking scope is already consented, so the DaVinci policy only
-    // prompts for the new one.
-    const scope = `openid profile email p1:read:user p1:update:user ${AGENT_MCP_BOOKING_SCOPE}`;
+    // MCP tool scopes only. skypath:mcp:flights deliberately NOT requested:
+    // it belongs to the gateway's TE3 mint alone (aud-correct backend token).
+    const scope = AGENT_MCP_BOOKING_SCOPE;
     const requestObject = {
       response_type: 'code',
-      client_id: PINGONE_CLIENT_ID,
+      client_id: PINGONE_MCP_CLIENT_ID,
       redirect_uri: consentRedirectUri,
       scope,
       state,
@@ -1223,15 +1260,15 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     if (CONSENT_ACR_VALUES) requestObject.acr_values = CONSENT_ACR_VALUES;
 
     const requestJwt = await client.requestObject(requestObject, {
-      sign: PINGONE_CLIENT_SECRET ? 'HS256' : 'none',
+      sign: PINGONE_MCP_CLIENT_SECRET ? 'HS256' : 'none',
     });
 
-    console.log('[Agent Consent] transaction started (app client step-up)');
+    console.log('[Agent Consent] transaction started (MCP-scopes app)');
     res.set('Cache-Control', 'no-store');
     res.json({
       authUrl: authorizeEndpoint(),
       params: {
-        response_type: 'code', client_id: PINGONE_CLIENT_ID,
+        response_type: 'code', client_id: PINGONE_MCP_CLIENT_ID,
         redirect_uri: consentRedirectUri, scope, state,
         code_challenge: codeChallenge, code_challenge_method: 'S256',
         request: requestJwt,
@@ -1294,25 +1331,25 @@ app.get('/agent-consent-callback', async (req, res) => {
     const denied = params.error === 'access_denied';
     if (params.error && !denied) throw new Error(`authorization failed: ${params.error}`);
 
-    // Exchange with the APP client (same one that signed the person in —
-    // the consent was a step-up on their session, so the resulting token
-    // set has the same azp as the original; the hop-1 exchange client's
-    // Trusted-Issuers/PEL linkage stays valid).
-    const client = await getOidcClient();
+    // Exchange with the MCP-scopes client — the consent authorized THAT app,
+    // so the token set provably carries the booking scope (and only MCP
+    // scopes: no P1/custom mixing). It is stored SEPARATELY from the person
+    // session tokens and becomes the TE1 subject post-consent.
+    const client = await getMcpOidcClient();
     const grant = await client.callback(agentConsentRedirectUri, params, {
       code_verifier: agentConsentCodeVerifier, state: agentConsentState,
     });
-    // The person re-authenticated through the APP client and came back with
-    // a NEW token set whose access token holds the consented booking scope —
-    // this is Token 1' for the relay: TE1 requests its scopes forward, and
-    // PingOne's PEL includes the new grant in the mints. It replaces the
-    // session's live tokens (same azp as the original — provenance kept).
-    // Declined → the original token set stands.
+    // The person authorized the MCP app and came back with a token set whose
+    // access token holds the consented booking scope — this is Token MCP for
+    // the relay: TE1 filters for skypath:mcp:* and requests them forward, and
+    // the chain carries the scope to the tool. The person's own token set
+    // (session.tokens) is deliberately NOT replaced — the sign-in session
+    // keeps its P1-scoped tokens; the MCP token set rides alongside.
+    // Declined → no MCP token set; the chain keeps running off the person
+    // token with no MCP scopes to relay.
     if (!denied && grant?.access_token) {
-      req.session.tokens = buildTokenSnapshot(grant);
-      // Keep userinfo/identity fresh off the new token set (scopes unchanged
-      // for identity claims, but the session user record should track it).
-      console.log('[Agent Consent] new person token stored (scopes:',
+      req.session.mcpTokens = buildTokenSnapshot(grant);
+      console.log('[Agent Consent] MCP token stored (scopes:',
         String(decodeJwtPayload(grant.access_token).scope ?? '(opaque)'), ')');
     }
     // NOTE: unlike the approval callback there is NO flights-api call here —
@@ -1347,7 +1384,7 @@ app.get('/api/agent/status', requireApiAuth, (req, res) => {
 app.post('/api/agent/sessions', requireApiAuth, async (req, res) => {
   if (!AGENT_ENABLED) return res.status(503).json({ error: 'Agent is not configured' });
   try {
-    const personToken = req.session.tokens?.access_token;
+    const personToken = agentChainSubjectToken(req);
     if (!personToken) return res.status(401).json({ error: 'No person token in session' });
 
     const agentToken = await exchangeForAgentToken(personToken);
@@ -1421,7 +1458,7 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
       // call. Declined → the agent must not retry.
       if (r.granted) {
         try {
-          await exchangeForAgentToken(req.session.tokens?.access_token, { bypassCache: true });
+          await exchangeForAgentToken(req.session.mcpTokens?.access_token, { bypassCache: true });
           // Record-keeping only: the AS already enforced the grant; this is
           // the session's note of the outcome.
           req.session.agentBookingConsent = { granted: true, at: Math.floor(Date.now() / 1000) };
@@ -1454,7 +1491,7 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
   }
 
   try {
-    const personToken = req.session.tokens?.access_token;
+    const personToken = agentChainSubjectToken(req);
     const agentToken = await exchangeForAgentToken(personToken);
     const bearer = await getGoogleBearer();
 

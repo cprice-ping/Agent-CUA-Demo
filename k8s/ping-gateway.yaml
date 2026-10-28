@@ -165,6 +165,8 @@ data:
      *
      * Bindings (args flattened): tokenEndpoint, clientId, clientSecret (env
      * expressions), hopScopes (this hop's own scope list, space-separated).
+     * Relay rule (all hops): only subject scopes with the skypath:mcp: prefix
+     * ride forward — the person's P1 API scopes never enter the chain.
      */
     import org.forgerock.http.protocol.Request
     import org.forgerock.http.protocol.Response
@@ -212,12 +214,15 @@ data:
       }
     } catch (ignored) { /* opaque or malformed — relay nothing extra */ }
 
-    // Relay-with-SWAP: the person's original scopes ride through untouched, but
-    // the PREVIOUS hop's aud-driving scope (skypath:agent:gw) is swapped for this
-    // hop's (hopScopes) — keeping skypath:agent:gw on the backend token would
-    // over-scope the aud chain. The AS (PEL) still clamps the mint.
-    def swapped = new LinkedHashSet<String>(subjectScopes)
-    swapped.removeAll(['skypath:agent:gw'])
+    // Relay-with-SWAP: ONLY the MCP tool scopes the subject carries
+    // (skypath:mcp:* — the booking capability consented on the dedicated MCP
+    // app) ride forward; the PREVIOUS hop's aud-driving scope (skypath:agent:gw)
+    // is swapped for this hop's (hopScopes) — so the backend token is
+    // aud-correct with skypath:mcp:flights + any relayed tool scopes. Person
+    // P1 API scopes never enter the chain — PingOne can't mix them with
+    // custom-resource scopes on one mint. The AS (PEL) still clamps the mint.
+    def swapped = new LinkedHashSet<String>(
+      subjectScopes.findAll { it.startsWith('skypath:mcp:') })
     swapped.addAll(hopScopes)
     def scopeParam = swapped.join(' ')
     logger.info("Hop3TokenExchange: requested scope='${scopeParam}' (hop=${hopScopes.join(' ')}, relayed=${subjectScopes.join(' ')})")
