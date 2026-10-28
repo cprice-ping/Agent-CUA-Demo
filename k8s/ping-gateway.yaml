@@ -152,12 +152,15 @@ data:
      *
      * Replaces the declarative OAuth2TokenExchangeFilter so the requested scope
      * is DYNAMIC: the subject token's `scope` claim is decoded and RELAYED onto
-     * the mint request, unioned with this hop's own aud-driving scopes. Nothing
+     * the mint request, unioned with this hop's own aud-driving scope. Nothing
      * static: skypath:mcp:book_flight only rides the mint if the person actually
      * holds it (post-consent) — clients relay, the AS (PEL) decides.
      *
      * Fails closed (5xx/401 JSON) if misconfigured or the exchange fails. The
      * inbound token is never forwarded to the backend.
+     *
+     * ASYNC: never block the vert.x event loop — both next.handle() and
+     * http.send() return Promises, chained with thenAsync throughout.
      *
      * Bindings (args flattened): tokenEndpoint, clientId, clientSecret (env
      * expressions), hopScopes (this hop's own scope list, space-separated).
@@ -206,7 +209,7 @@ data:
       }
     } catch (ignored) { /* opaque or malformed — relay nothing extra */ }
 
-    def requested = (new LinkedHashSet<String>(hopScopes))
+    def requested = new LinkedHashSet<String>(hopScopes)
     requested.addAll(subjectScopes)
     def scopeParam = requested.join(' ')
     logger.info("Hop3TokenExchange: requested scope='${scopeParam}' (hop=${hopScopes.join(' ')}, relayed=${subjectScopes.join(' ')})")
@@ -225,23 +228,23 @@ data:
       '&scope=' + URLEncoder.encode(scopeParam, 'UTF-8')
     )
 
-    def teResponse = http.send(te).get()
-    if (teResponse.status.code != 200) {
-      logger.error("Hop3TokenExchange: PingOne returned ${teResponse.status.code}")
-      return Promises.newResultPromise(jsonResponse(502,
-        '{"error":"insufficient_scope","error_description":"The gateway could not exchange the presented token for the MCP backend"}'))
-    }
-
-    def minted = new JsonSlurper().parseText(teResponse.entity.getString())
-    def issuedToken = minted?.access_token
-    if (!issuedToken) {
-      return Promises.newResultPromise(jsonResponse(502,
-        '{"error":"insufficient_scope","error_description":"The token exchange returned no access token"}'))
-    }
-
-    // Overwrite — never forward the inbound token to the backend
-    request.headers.put('Authorization', 'Bearer ' + issuedToken)
-    return next.handle(context, request)
+    // ASYNC: send the TE, then process the mint in a continuation.
+    return http.send(te).thenAsync({ teResponse ->
+      if (teResponse.status.code != 200) {
+        logger.error("Hop3TokenExchange: PingOne returned ${teResponse.status.code}")
+        return Promises.newResultPromise(jsonResponse(502,
+          '{"error":"insufficient_scope","error_description":"The gateway could not exchange the presented token for the MCP backend"}'))
+      }
+      def minted = new JsonSlurper().parseText(teResponse.entity.getString())
+      def issuedToken = minted?.access_token
+      if (!issuedToken) {
+        return Promises.newResultPromise(jsonResponse(502,
+          '{"error":"insufficient_scope","error_description":"The token exchange returned no access token"}'))
+      }
+      // Overwrite — never forward the inbound token to the backend
+      request.headers.put('Authorization', 'Bearer ' + issuedToken)
+      return next.handle(context, request)
+    })
   skypath-mcp-proxy.json: |
     {
       "name": "skypath-mcp-proxy",
