@@ -1157,17 +1157,21 @@ app.get('/agent-approval-callback', async (req, res) => {
 // ─── Agent booking consent (OAuth consent leg — the one-time capability) ─────
 // CoPilot-mode persons grant (or decline) the skypath:mcp:book_flight scope
 // once, through a DaVinci OAuth Consent policy (purpose:
-// 'agent-booking-consent'). This is the CAPABILITY grant — distinct from the
-// per-booking HITL approval above, which still runs for every CoPilot
-// booking. AutoPilot persons never see this: Kong's P1AZ permits scope-less
-// book_flight for them. ReadOnly persons are denied at the gateway, policy-side.
+// 'agent-booking-consent'). The grant is a STEP-UP on the person's own
+// session: the APP client re-runs authorize with its normal scopes plus the
+// booking scope, and the resulting person token (same azp) replaces Token 1
+// — the relay then carries the scope through TE1 → TE2 → TE3. This is the
+// CAPABILITY grant — distinct from the per-booking HITL approval above,
+// which still runs for every CoPilot booking. AutoPilot persons never see
+// this: P1AZ permits scope-less book_flight for them. ReadOnly persons are
+// denied at the gateway, policy-side.
 
 // Start the consent transaction. booking_context is display-only (pinned into
 // the consent UX so the person sees WHICH booking the agent wants to make) —
 // validated loosely, never sent to the flights API.
 app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
-  if (!PINGONE_BOOKING_CLIENT_ID) {
-    return res.status(503).json({ error: 'Booking authorization is not configured' });
+  if (!PINGONE_CLIENT_ID) {
+    return res.status(503).json({ error: 'Sign-in authorization is not configured' });
   }
   const raw = req.body?.booking_context;
   const bookingContext = raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -1175,7 +1179,13 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     : {};
 
   try {
-    const client = await getBookingOidcClient();
+    // The consent is a STEP-UP on the person's own session: same app client
+    // (PINGONE_CLIENT_ID) that signed them in, same scopes PLUS the booking
+    // scope. The minted token replaces the session's Token 1 with the
+    // consented scope riding in it — then the existing relay (TE1 → TE2 →
+    // TE3) carries it to the MCP tool. The booking client is NOT involved:
+    // consent belongs to the person's identity, not a second client's.
+    const client = await getOidcClient();
     const codeVerifier  = generators.codeVerifier();
     const codeChallenge = generators.codeChallenge(codeVerifier);
     const state         = generators.state();
@@ -1186,10 +1196,13 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     req.session.agentConsentRedirectUri  = consentRedirectUri;
 
     const nowSec = Math.floor(Date.now() / 1000);
-    const scope = `openid profile ${AGENT_MCP_BOOKING_SCOPE}`;
+    // The app's sign-in scopes + the booking capability. Everything except
+    // the booking scope is already consented, so the DaVinci policy only
+    // prompts for the new one.
+    const scope = `openid profile email p1:read:user p1:update:user ${AGENT_MCP_BOOKING_SCOPE}`;
     const requestObject = {
       response_type: 'code',
-      client_id: PINGONE_BOOKING_CLIENT_ID,
+      client_id: PINGONE_CLIENT_ID,
       redirect_uri: consentRedirectUri,
       scope,
       state,
@@ -1210,15 +1223,15 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     if (CONSENT_ACR_VALUES) requestObject.acr_values = CONSENT_ACR_VALUES;
 
     const requestJwt = await client.requestObject(requestObject, {
-      sign: PINGONE_BOOKING_CLIENT_SECRET ? 'HS256' : 'none',
+      sign: PINGONE_CLIENT_SECRET ? 'HS256' : 'none',
     });
 
-    console.log('[Agent Consent] transaction started');
+    console.log('[Agent Consent] transaction started (app client step-up)');
     res.set('Cache-Control', 'no-store');
     res.json({
       authUrl: authorizeEndpoint(),
       params: {
-        response_type: 'code', client_id: PINGONE_BOOKING_CLIENT_ID,
+        response_type: 'code', client_id: PINGONE_CLIENT_ID,
         redirect_uri: consentRedirectUri, scope, state,
         code_challenge: codeChallenge, code_challenge_method: 'S256',
         request: requestJwt,
@@ -1281,18 +1294,24 @@ app.get('/agent-consent-callback', async (req, res) => {
     const denied = params.error === 'access_denied';
     if (params.error && !denied) throw new Error(`authorization failed: ${params.error}`);
 
-    const client = await getBookingOidcClient();
+    // Exchange with the APP client (same one that signed the person in —
+    // the consent was a step-up on their session, so the resulting token
+    // set has the same azp as the original; the hop-1 exchange client's
+    // Trusted-Issuers/PEL linkage stays valid).
+    const client = await getOidcClient();
     const grant = await client.callback(agentConsentRedirectUri, params, {
       code_verifier: agentConsentCodeVerifier, state: agentConsentState,
     });
-    // The person re-authenticated and came back with a NEW token set whose
-    // access token holds the consented scope — this is Token 1 for the
-    // relay: the exchanges request it forward, and PingOne's PEL includes
-    // the new grant in the mints. Keep it as the LIVE person token (the
-    // chat resume cache-busts the agent token off it). Declined → the
-    // original token set stands.
+    // The person re-authenticated through the APP client and came back with
+    // a NEW token set whose access token holds the consented booking scope —
+    // this is Token 1' for the relay: TE1 requests its scopes forward, and
+    // PingOne's PEL includes the new grant in the mints. It replaces the
+    // session's live tokens (same azp as the original — provenance kept).
+    // Declined → the original token set stands.
     if (!denied && grant?.access_token) {
       req.session.tokens = buildTokenSnapshot(grant);
+      // Keep userinfo/identity fresh off the new token set (scopes unchanged
+      // for identity claims, but the session user record should track it).
       console.log('[Agent Consent] new person token stored (scopes:',
         String(decodeJwtPayload(grant.access_token).scope ?? '(opaque)'), ')');
     }
