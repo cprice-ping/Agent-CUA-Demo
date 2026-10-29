@@ -167,7 +167,15 @@ async function exchangeForAgentToken(subjectToken, { bypassCache = false } = {})
   // Ground-truth for the relay chain: log the MINTED scope set (claims only, never the
   // token) — shows whether the AS's PEL included the relayed MCP scopes or narrowed.
   const mintedScope = String(decodeJwtPayload(data.access_token).scope ?? '(opaque)');
-  console.log('[Exchange] minted agent token scope:', mintedScope);
+  // The JWT typ header — PingOne's TE validates subject_token_type against it; a
+  // multi-resource mint may carry a different typ than a single-resource one, which
+  // would explain hop-2's "Token does not match the provided token type".
+  let mintedTyp = '(not-a-jwt)';
+  try {
+    const h = data.access_token.split('.');
+    mintedTyp = JSON.parse(Buffer.from(h[0], 'base64url').toString('utf8')).typ ?? '(no typ)';
+  } catch { /* opaque */ }
+  console.log('[Exchange] minted agent token scope:', mintedScope, '· typ:', mintedTyp);
   _agentTokenCache = {
     key: subjectToken,
     token: data.access_token,
