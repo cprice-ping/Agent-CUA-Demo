@@ -116,7 +116,18 @@ def main() -> None:
         # This SDK version has no AgentEngine.get — the constructor takes the
         # resource name (NotFlux deploy pattern).
         engine = AgentEngine(resource)
-        engine.update(requirements=REQUIREMENTS, extra_packages=['agent.py'], env_vars=env)
+        # Re-stage the WRAPPED app (NotFlux pattern): without agent_engine= the
+        # SDK re-packages the bare agent module and the engine LOSES the
+        # AdkApp class methods (async_stream_query etc.) the BFF calls.
+        import agent  # local module — staged via extra_packages
+
+        app = AdkApp(agent=agent.root_agent, enable_tracing=True)
+        engine.update(
+            agent_engine=app,
+            requirements=REQUIREMENTS,
+            extra_packages=['agent.py'],
+            env_vars=env,
+        )
         print('Updated engine:', engine.resource_name if hasattr(engine, 'resource_name') else engine.name)
     else:
         parser.print_help()
