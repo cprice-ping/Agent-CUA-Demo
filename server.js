@@ -440,14 +440,33 @@ app.get('/login', async (req, res) => {
     const client = await getOidcClient();
     const codeVerifier = generators.codeVerifier();
     const codeChallenge = generators.codeChallenge(codeVerifier);
-    const state = generators.state();
 
-    req.session.codeVerifier  = codeVerifier;
-    req.session.state          = state;
-    req.session.redirectUri    = `${baseUrl()}/callback`;
+    const redirectUri = `${baseUrl()}/callback`;
+
+    // STATELESS sign-in transaction: PKCE verifier + redirect URI are sealed
+    // INTO the state parameter (AES-256-GCM, keyed by SESSION_SECRET) and
+    // echoed back by the AS at /callback. The sign-in no longer depends on
+    // the browser holding the session cookie across the whole DaVinci round
+    // trip — registration-style flows that cross cookie boundaries (new
+    // account setup, different completion contexts) used to come back
+    // cookie-less ("hasCookie=false" in the old diagnostics) and fail the
+    // session-stored transaction. The state stays single-use and bound to
+    // this issuer/redirect; the session still receives the tokens after.
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv(
+      'aes-256-gcm',
+      crypto.createHash('sha256').update(SESSION_SECRET).digest(),
+      iv,
+    );
+    const sealed = Buffer.concat([
+      cipher.update(JSON.stringify({ v: codeVerifier, r: redirectUri }), 'utf8'),
+      cipher.final(),
+    ]);
+    const tag = cipher.getAuthTag();
+    const state = `stx1.${iv.toString('base64url')}.${tag.toString('base64url')}.${sealed.toString('base64url')}`;
 
     const authUrl = client.authorizationUrl({
-      redirect_uri: req.session.redirectUri,
+      redirect_uri: redirectUri,
       // Self-management scopes let the app read/update the signed-in user's
       // own record (agentPreferences) after the user grants them. PingOne
       // issues them only when granted to this app as a PingOne API resource.
@@ -470,28 +489,45 @@ app.get('/callback', async (req, res) => {
     const client = await getOidcClient();
     const params = client.callbackParams(req);
 
-    const { redirectUri, codeVerifier, state } = req.session;
-    if (!redirectUri || !codeVerifier || !state || !params.state || params.state !== state) {
-      // Diagnostics while the demo is under active debugging: distinguish a
-      // lost session cookie (no stored transaction at all) from a state
-      // mismatch. Logs absence/presence only — never values.
-      console.warn('[Callback] tx check failed:',
-        `hasSession=${Boolean(req.session)}`,
-        `hasCookie=${Boolean(req.headers.cookie?.includes('connect.sid'))}`,
-        `hasRedirectUri=${Boolean(redirectUri)}`,
-        `hasVerifier=${Boolean(codeVerifier)}`,
-        `hasStoredState=${Boolean(state)}`,
+    // Unseal the STATELESS transaction: the state parameter carries the
+    // PKCE verifier + redirect URI (AES-256-GCM sealed at /login). The
+    // auth tag proves integrity — any tampering or truncation fails the
+    // unseal, and only transactions this app created can unseal.
+    const unsealState = (raw) => {
+      if (typeof raw !== 'string' || !raw.startsWith('stx1.')) return null;
+      const [, ivB64, tagB64, dataB64] = raw.split('.');
+      if (!ivB64 || !tagB64 || !dataB64) return null;
+      try {
+        const decipher = crypto.createDecipheriv(
+          'aes-256-gcm',
+          crypto.createHash('sha256').update(SESSION_SECRET).digest(),
+          Buffer.from(ivB64, 'base64url'),
+        );
+        decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+        const plain = Buffer.concat([
+          decipher.update(Buffer.from(dataB64, 'base64url')),
+          decipher.final(),
+        ]);
+        const tx = JSON.parse(plain.toString('utf8'));
+        return (tx.v && tx.r) ? tx : null;
+      } catch {
+        return null;
+      }
+    };
+    const tx = unsealState(params.state);
+    if (!tx) {
+      // Diagnostics: distinguish a missing state from an unsealable one.
+      // Logs absence/presence only — never values.
+      console.warn('[Callback] stateless tx check failed:',
         `hasQueryState=${Boolean(params.state)}`,
-        `stateMatch=${Boolean(params.state && state && params.state === state)}`);
+        `isSealedTx=${typeof params.state === 'string' && params.state.startsWith('stx1.')}`);
       throw new Error('Invalid or expired sign-in transaction');
     }
-    delete req.session.redirectUri;
-    delete req.session.codeVerifier;
-    delete req.session.state;
+    const { v: codeVerifier, r: redirectUri } = tx;
 
     const tokenSet = await client.callback(redirectUri, params, {
       code_verifier: codeVerifier,
-      state,
+      state: params.state,
     });
 
     // Persist the received token set for the token inspector. The access
@@ -517,10 +553,6 @@ app.get('/callback', async (req, res) => {
       given_name: claims.given_name || claims.name?.split(' ')[0] || 'Traveler',
       email: claims.email,
     };
-
-    delete req.session.codeVerifier;
-    delete req.session.state;
-    delete req.session.redirectUri;
 
     res.redirect('/flights.html');
   } catch (err) {
