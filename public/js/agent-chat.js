@@ -75,7 +75,11 @@
   function setStatus(text, kind) {
     if (!statusEl) return;
     statusEl.textContent = text;
-    statusEl.dataset.kind = kind || '';
+    // data-kind drives the dot's color via `.agent-chat-status[data-kind=…]`
+    // — that selector reads the CONTAINER, so the kind lands on the parent
+    // (setting it on the inner label span never matched; the dot stayed gray
+    // through online/busy/error).
+    statusEl.closest('.agent-chat-status')?.setAttribute('data-kind', kind || '');
   }
 
   // ── Rendering ────────────────────────────────────────────────────────────
