@@ -175,7 +175,8 @@ async function exchangeForAgentToken(subjectToken, { bypassCache = false } = {})
     const h = data.access_token.split('.');
     mintedTyp = JSON.parse(Buffer.from(h[0], 'base64url').toString('utf8')).typ ?? '(no typ)';
   } catch { /* opaque */ }
-  console.log('[Exchange] minted agent token scope:', mintedScope, '· typ:', mintedTyp);
+  console.log('[Exchange] minted agent token scope:', mintedScope, '· typ:', mintedTyp,
+    '· claims:', JSON.stringify(decodeJwtPayload(data.access_token)));
   _agentTokenCache = {
     key: subjectToken,
     token: data.access_token,
