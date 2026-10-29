@@ -164,6 +164,10 @@ async function exchangeForAgentToken(subjectToken, { bypassCache = false } = {})
     throw new Error(`agent token exchange failed: ${res.status} ${body.slice(0, 200)}`);
   }
   const data = await res.json();
+  // Ground-truth for the relay chain: log the MINTED scope set (claims only, never the
+  // token) — shows whether the AS's PEL included the relayed MCP scopes or narrowed.
+  const mintedScope = String(decodeJwtPayload(data.access_token).scope ?? '(opaque)');
+  console.log('[Exchange] minted agent token scope:', mintedScope);
   _agentTokenCache = {
     key: subjectToken,
     token: data.access_token,
