@@ -1238,24 +1238,20 @@ app.get('/agent-approval-callback', async (req, res) => {
 // this: P1AZ permits scope-less book_flight for them. ReadOnly persons are
 // denied at the gateway, policy-side.
 
-// Start the consent transaction. booking_context is display-only (pinned into
-// the consent UX so the person sees WHICH booking the agent wants to make) —
-// validated loosely, never sent to the flights API.
+// Start the consent transaction. booking_context from the request body is
+// accepted for forward-compat but intentionally unused on this leg: the
+// grant is a plain OIDC authorize (no request object — see below), so no
+// booking context rides the front channel. The chat card already showed it.
 app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
   if (!PINGONE_MCP_CLIENT_ID) {
     return res.status(503).json({ error: 'Agent booking consent is not configured (PINGONE_MCP_CLIENT_ID missing)' });
   }
-  const raw = req.body?.booking_context;
-  const bookingContext = raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? Object.fromEntries(Object.entries(raw).slice(0, 12).map(([k, v]) => [String(k).slice(0, 64), typeof v === 'string' || typeof v === 'number' ? v : String(v?.slice ?? v ?? '').slice(0, 128)]))
-    : {};
 
   try {
     // The consent authorizes the DEDICATED MCP app for the booking scope
     // (only that scope — no P1 scopes to mix). The minted token set is stored
     // separately (session.mcpTokens) and becomes the TE1 subject: the relay
     // carries skypath:mcp:book_flight through TE1 → TE2 → TE3 to the tool.
-    const client = await getMcpOidcClient();
     const codeVerifier  = generators.codeVerifier();
     const codeChallenge = generators.codeChallenge(codeVerifier);
     const state         = generators.state();
@@ -1266,50 +1262,30 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     req.session.agentConsentRedirectUri  = consentRedirectUri;
 
     const nowSec = Math.floor(Date.now() / 1000);
-    // openid + the booking scope. PingOne requires 'openid' on the scope
-    // parameter when the request object carries a scope. openid is an
-    // authentication scope (not a P1 API scope), and the chain's relay
-    // filter (skypath:mcp:* only) keeps it out of every exchange mint.
-    // skypath:mcp:flights deliberately NOT requested: it belongs to the
-    // gateway's TE3 mint alone (aud-correct backend token).
+    // openid + the booking scope. openid is an authentication scope (not a
+    // P1 API scope), and the chain's relay filter (skypath:mcp:* only) keeps
+    // it out of every exchange mint. skypath:mcp:flights deliberately NOT
+    // requested: it belongs to the gateway's TE3 mint alone (aud-correct
+    // backend token).
     const scope = `openid ${AGENT_MCP_BOOKING_SCOPE}`;
-    const requestObject = {
-      response_type: 'code',
-      client_id: PINGONE_MCP_CLIENT_ID,
-      redirect_uri: consentRedirectUri,
-      scope,
-      state,
-      code_challenge: codeChallenge,
-      code_challenge_method: 'S256',
-      iat: nowSec,
-      exp: nowSec + 600,
-      // DaVinci consent policy keyed on this purpose.
-      purpose: 'agent-booking-consent',
-      // What the person is consenting to + which booking prompted it (pinned
-      // to the consent UX — the scope approval is tied to the booking context).
-      consent: { scope: AGENT_MCP_BOOKING_SCOPE, resource: 'skypath-mcp-server' },
-      booking: bookingContext,
-      ...(req.session.tokens?.access_token && {
-        on_behalf_of_token: req.session.tokens.access_token,
-      }),
+    // NO request object on this leg: this is the SCOPE GRANT, not the booking
+    // event — plain authorize params carry everything the AS needs. (The
+    // booking/prefs legs keep their request objects: those flows key the
+    // DaVinci decision policy off request-object claims like purpose and
+    // booking context.) The consent UX context rides in the session, not
+    // the front channel.
+    const params = {
+      response_type: 'code', client_id: PINGONE_MCP_CLIENT_ID,
+      redirect_uri: consentRedirectUri, scope, state,
+      code_challenge: codeChallenge, code_challenge_method: 'S256',
+      ...(CONSENT_ACR_VALUES && { acr_values: CONSENT_ACR_VALUES }),
     };
-    if (CONSENT_ACR_VALUES) requestObject.acr_values = CONSENT_ACR_VALUES;
-
-    const requestJwt = await client.requestObject(requestObject, {
-      sign: PINGONE_MCP_CLIENT_SECRET ? 'HS256' : 'none',
-    });
 
     console.log('[Agent Consent] transaction started (MCP-scopes app)');
     res.set('Cache-Control', 'no-store');
     res.json({
       authUrl: authorizeEndpoint(),
-      params: {
-        response_type: 'code', client_id: PINGONE_MCP_CLIENT_ID,
-        redirect_uri: consentRedirectUri, scope, state,
-        code_challenge: codeChallenge, code_challenge_method: 'S256',
-        request: requestJwt,
-        ...(CONSENT_ACR_VALUES && { acr_values: CONSENT_ACR_VALUES }),
-      },
+      params,
     });
   } catch (err) {
     console.error('[Agent Consent] initiate failed:', err.message);
@@ -1355,10 +1331,13 @@ app.get('/agent-consent-callback', async (req, res) => {
   try {
     if (!req.session?.user) throw new Error('Consent callback requires an authenticated session');
     const { agentConsentRedirectUri, agentConsentCodeVerifier, agentConsentState } = req.session;
-    const params = (() => {
-      const client = _bookingOidcClient;
-      return client ? client.callbackParams(req) : { state: req.query.state, code: req.query.code, error: req.query.error };
-    })();
+    // Plain-query parse (this leg sends no request object; the redirect back
+    // is a normal ?code=&state= GET).
+    const params = {
+      state: req.query.state,
+      code: req.query.code,
+      error: req.query.error,
+    };
     if (!agentConsentRedirectUri || !agentConsentCodeVerifier || !agentConsentState
       || !params.state || params.state !== agentConsentState) {
       throw new Error('Invalid or expired consent transaction');
