@@ -1234,9 +1234,13 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     req.session.agentConsentRedirectUri  = consentRedirectUri;
 
     const nowSec = Math.floor(Date.now() / 1000);
-    // MCP tool scopes only. skypath:mcp:flights deliberately NOT requested:
-    // it belongs to the gateway's TE3 mint alone (aud-correct backend token).
-    const scope = AGENT_MCP_BOOKING_SCOPE;
+    // openid + the booking scope. PingOne requires 'openid' on the scope
+    // parameter when the request object carries a scope. openid is an
+    // authentication scope (not a P1 API scope), and the chain's relay
+    // filter (skypath:mcp:* only) keeps it out of every exchange mint.
+    // skypath:mcp:flights deliberately NOT requested: it belongs to the
+    // gateway's TE3 mint alone (aud-correct backend token).
+    const scope = `openid ${AGENT_MCP_BOOKING_SCOPE}`;
     const requestObject = {
       response_type: 'code',
       client_id: PINGONE_MCP_CLIENT_ID,
