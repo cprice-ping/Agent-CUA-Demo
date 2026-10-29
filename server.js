@@ -1274,11 +1274,14 @@ app.post('/api/agent-consent/initiate', requireApiAuth, async (req, res) => {
     // DaVinci decision policy off request-object claims like purpose and
     // booking context.) The consent UX context rides in the session, not
     // the front channel.
+    // NO acr_values: the MCP app has a single sign-on policy, so the session
+    // SSOs straight through. Whether the consent UX runs is decided by the
+    // scope request alone (skypath:mcp:book_flight not pre-consented → P1
+    // prompts; pre-consented → silent, the mint just carries the scope).
     const params = {
       response_type: 'code', client_id: PINGONE_MCP_CLIENT_ID,
       redirect_uri: consentRedirectUri, scope, state,
       code_challenge: codeChallenge, code_challenge_method: 'S256',
-      ...(CONSENT_ACR_VALUES && { acr_values: CONSENT_ACR_VALUES }),
     };
 
     console.log('[Agent Consent] transaction started (MCP-scopes app)');
