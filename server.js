@@ -152,8 +152,11 @@ async function exchangeForAgentToken(subjectToken, { bypassCache = false } = {})
   let res = await doExchange(relayedScopes);
   if (!res.ok && relayedScopes !== AGENT_SCOPE) {
     // Exchange client refused the relayed scopes — retry with just this hop's
-    // own scope so the chain keeps working; log for the policy author.
-    console.warn('[Exchange] relayed-scope request rejected, retrying with', AGENT_SCOPE);
+    // own scope so the chain keeps working; log the AS's reason for the
+    // policy author (error_description names the exact refusal).
+    const detail = await res.text().catch(() => '');
+    console.warn('[Exchange] relayed-scope request rejected:', res.status, detail.slice(0, 400));
+    console.warn('[Exchange] retrying with', AGENT_SCOPE);
     res = await doExchange(AGENT_SCOPE);
   }
   if (!res.ok) {
