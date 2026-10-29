@@ -568,7 +568,7 @@ a  { color: inherit; text-decoration: none; }
   background: var(--gray-100);
   border: 1px solid var(--gray-200);
   color: var(--gray-600);
-  font-size: .68rem;
+  font-size: .75rem;
   font-weight: 700;
   line-height: 1.2;
   vertical-align: 2px;
@@ -1318,26 +1318,16 @@ a  { color: inherit; text-decoration: none; }
 }
 
 .agent-chat-status[data-kind="online"] .agent-chat-dot { background: var(--green); }
-.agent-chat-status[data-kind="busy"] .agent-chat-dot {
-  background: var(--amber);
-  animation: agent-chat-pulse 1.1s ease-in-out infinite;
-}
+/* Busy is carried by color + the "thinking…" label — no pulse: the dot
+   doesn't simulate activity the label doesn't already state. */
+.agent-chat-status[data-kind="busy"] .agent-chat-dot { background: var(--amber); }
 .agent-chat-status[data-kind="error"] .agent-chat-dot { background: var(--red); }
-
-@media (prefers-reduced-motion: reduce) {
-  .agent-chat-status[data-kind="busy"] .agent-chat-dot { animation: none; }
-}
-
-@keyframes agent-chat-pulse {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: .35; }
-}
 
 .agent-chat-badge {
   margin-left: 6px;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: .68rem;
+  font-size: .75rem;
   font-weight: 600;
   background: var(--sky-light);
   color: var(--navy);
