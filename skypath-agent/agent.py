@@ -159,14 +159,13 @@ def _decode_jwt_scopes(token: str) -> list[str]:
 
 
 def _exchange_for_mcp_token(agent_token: str) -> str:
-    """RFC 8693 at PingOne: agent_token + Google actor → mcp_token.
+    """RFC 8693 at PingOne: agent_token + Google actor → gateway_token.
 
-    Scope RELAY: the agent_token's scopes are requested on top of this hop's
-    own (_MCP_SCOPE) — a scope granted mid-session (fresh person OIDC →
-    Token 1 → hop 1) reaches the mint without code changes here. PingOne
-    clamps the mint to the person's consented scopes (PEL). Keyed by the
-    presented agent token — the BFF cache-busts it after a consent grant, so
-    the fresh exchange picks up the newly relayed scopes.
+    Scalar-aud model: this 3rd-party exchange (the only OBO hop) requests
+    ONLY this hop's aud-driving scope — the mint's aud stays the gateway
+    resource alone, so the token is acceptable nowhere but the gateway.
+    Keyed by the presented agent token — the BFF cache-busts it after a
+    consent grant.
     """
     # Skip the exchange when the cached token still has life (keyed by the
     # presented agent token; sweeps keep the cache bounded).
@@ -185,16 +184,14 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
         f'{_EXCHANGE_CLIENT_ID}:{_EXCHANGE_CLIENT_SECRET}'.encode()
     ).decode()
 
-    # Relay-with-swap: ONLY the MCP tool scopes the subject carries
-    # (skypath:mcp:* — the booking capability consented on the dedicated MCP
-    # app) ride forward; the PREVIOUS hop's aud-driving scope (skypath:agent)
-    # is swapped for this hop's (skypath:agent:gw). Person P1 API scopes
-    # never enter the chain — PingOne can't mix them with custom-resource
-    # scopes on one mint (that's what broke the full-relay TE1). The AS (PEL)
-    # still clamps the mint to consented scopes.
-    subject_scopes = {s for s in _decode_jwt_scopes(agent_token) if s.startswith('skypath:mcp:')}
-    relayed = sorted(subject_scopes | set(_MCP_SCOPE.split()))
-    scope = ' '.join(relayed)
+    # Scalar-aud model: this hop requests ONLY its own aud-driving scope
+    # (skypath:agent:gw). No relay of subject scopes — a cross-resource
+    # request makes PingOne mint aud as an ARRAY, eroding next-hop separation
+    # (the gateway token would be accepted by the MCP server directly,
+    # bypassing the gateway). The booking scope enters at TE3 (the gateway's
+    # exchange), PEL-clamped on the person's consent grant — the AS stays the
+    # only place a scope enters the chain.
+    scope = _MCP_SCOPE
 
     payload: dict[str, str] = {
         'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange',
@@ -219,20 +216,6 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
         headers={'Authorization': f'Basic {basic_cred}'},
         timeout=10,
     )
-    if not resp.ok and len(relayed) > len(_MCP_SCOPE.split()):
-        # Exchange client refused the relayed scopes — retry with this hop's
-        # own list so the chain keeps working (the mint is then narrower; the
-        # consent-flow scope relay is the mechanism that needs the AS to
-        # accept relayed requests).
-        logger.warning('exchange_for_mcp_token: relayed scope request rejected (%s %s) — retrying with %s',
-                       resp.status_code, resp.reason, _MCP_SCOPE)
-        payload['scope'] = _MCP_SCOPE
-        resp = http_requests.post(
-            _TOKEN_ENDPOINT,
-            data=payload,
-            headers={'Authorization': f'Basic {basic_cred}'},
-            timeout=10,
-        )
     if not resp.ok:
         logger.error('exchange_for_mcp_token: %s %s — %s', resp.status_code, resp.reason, resp.text[:800])
     resp.raise_for_status()

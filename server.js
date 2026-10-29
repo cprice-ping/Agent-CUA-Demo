@@ -102,15 +102,16 @@ async function getGoogleBearer() {
   return token;
 }
 
-// RFC 8693: person access token → agent token for the Flights MCP.
-// aud = skypath-agent; the agent re-exchanges it for the MCP-facing token,
-// whose act.sub the MCP server checks against its allowlist.
+// RFC 8693: person/consent access token → agent token for the chain.
+// aud = skypath-agent (SCALAR); the agent re-exchanges it for the gateway
+// token, whose act.sub the chain attests.
 //
-// Scope relay: the subject's MCP tool scopes (skypath:mcp:* — post-consent,
-// from the dedicated MCP app's token) ride FORWARD through the chain — each
-// exchange requests them plus the hop scope that drives the aud, and PingOne
-// clamps every mint (PEL). The person's P1 API scopes (p1:*) never enter the
-// chain: PingOne can't mix P1 scopes with custom-resource scopes on one mint.
+// Scope model (scalar-aud everywhere): each hop requests ONLY its own
+// aud-driving scope — TE1 skypath:agent, TE2 skypath:agent:gw, TE3 the MCP
+// scopes. A cross-resource request makes PingOne mint aud as an ARRAY,
+// eroding next-hop separation, so no hop relays the subject's scopes. The
+// booking scope enters at TE3, PEL-clamped on the user's consent grant —
+// the AS remains the only place a scope enters the chain.
 let _agentTokenCache = { key: null, token: null, expires: 0 };
 async function exchangeForAgentToken(subjectToken, { bypassCache = false } = {}) {
   const now = Date.now();
@@ -118,15 +119,11 @@ async function exchangeForAgentToken(subjectToken, { bypassCache = false } = {})
     return _agentTokenCache.token;
   }
   const issuerBase = issuerUrl();
-  // Relay = ONLY the MCP tool scopes the subject carries (post-consent, the
-  // dedicated MCP app's token holds skypath:mcp:book_flight). The person's
-  // P1 API scopes (p1:*) must NOT enter the chain — PingOne can't mix P1
-  // scopes with custom-resource scopes on one mint, which is exactly what
-  // broke the full-relay TE1. Pre-consent the filter yields nothing and the
-  // request is just AGENT_SCOPE (skypath:agent), driving aud=skypath-agent.
-  const MCP_CHAIN_PREFIX = 'skypath:mcp:';
-  const subjectScopes = String(decodeJwtPayload(subjectToken).scope ?? '').split(/\s+/).filter(Boolean);
-  const relayedScopes = [...new Set([...subjectScopes.filter(s => s.startsWith(MCP_CHAIN_PREFIX)), AGENT_SCOPE])].join(' ');
+  // TE1 requests ONLY this hop's scope: aud stays SCALAR (skypath-agent). A relayed
+  // cross-resource request (adding skypath:mcp:book_flight) makes PingOne mint aud as
+  // an ARRAY — eroding next-hop separation (the agent token would be acceptable beyond
+  // hop-2). The booking scope enters the chain at TE3 instead, PEL-clamped on the
+  // user's consent grant.
   const doExchange = async (scope) => {
     const res = await fetch(`${issuerBase}/token`, {
       method: 'POST',
@@ -149,16 +146,7 @@ async function exchangeForAgentToken(subjectToken, { bypassCache = false } = {})
     });
     return res;
   };
-  let res = await doExchange(relayedScopes);
-  if (!res.ok && relayedScopes !== AGENT_SCOPE) {
-    // Exchange client refused the relayed scopes — retry with just this hop's
-    // own scope so the chain keeps working; log the AS's reason for the
-    // policy author (error_description names the exact refusal).
-    const detail = await res.text().catch(() => '');
-    console.warn('[Exchange] relayed-scope request rejected:', res.status, detail.slice(0, 400));
-    console.warn('[Exchange] retrying with', AGENT_SCOPE);
-    res = await doExchange(AGENT_SCOPE);
-  }
+  let res = await doExchange(AGENT_SCOPE);
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     throw new Error(`agent token exchange failed: ${res.status} ${body.slice(0, 200)}`);

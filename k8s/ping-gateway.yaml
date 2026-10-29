@@ -165,8 +165,9 @@ data:
      *
      * Bindings (args flattened): tokenEndpoint, clientId, clientSecret (env
      * expressions), hopScopes (this hop's own scope list, space-separated).
-     * Relay rule (all hops): only subject scopes with the skypath:mcp: prefix
-     * ride forward — the person's P1 API scopes never enter the chain.
+     * Scalar-aud rule (all hops): each hop requests only its own scopes —
+     * no subject-scope relay; PEL + the user's consent grant decide what
+     * lands in the mint.
      */
     import org.forgerock.http.protocol.Request
     import org.forgerock.http.protocol.Response
@@ -214,18 +215,14 @@ data:
       }
     } catch (ignored) { /* opaque or malformed — relay nothing extra */ }
 
-    // Relay-with-SWAP: ONLY the MCP tool scopes the subject carries
-    // (skypath:mcp:* — the booking capability consented on the dedicated MCP
-    // app) ride forward; the PREVIOUS hop's aud-driving scope (skypath:agent:gw)
-    // is swapped for this hop's (hopScopes) — so the backend token is
-    // aud-correct with skypath:mcp:flights + any relayed tool scopes. Person
-    // P1 API scopes never enter the chain — PingOne can't mix them with
-    // custom-resource scopes on one mint. The AS (PEL) still clamps the mint.
-    def swapped = new LinkedHashSet<String>(
-      subjectScopes.findAll { it.startsWith('skypath:mcp:') })
-    swapped.addAll(hopScopes)
-    def scopeParam = swapped.join(' ')
-    logger.info("Hop3TokenExchange: requested scope='${scopeParam}' (hop=${hopScopes.join(' ')}, relayed=${subjectScopes.join(' ')})")
+    // Scalar-aud model: this hop requests BOTH MCP tool scopes (hopScopes =
+    // skypath:mcp:flights + skypath:mcp:book_flight) on the single MCP
+    // resource — aud stays SCALAR (skypath-mcp-server). The booking scope is
+    // PEL-clamped on the person's consent grant: the AS mints it only if the
+    // user consented. No relay of subject scopes — the previous hop's
+    // aud-driving scope (skypath:agent:gw) simply drops off.
+    def scopeParam = hopScopes.join(' ')
+    logger.info("Hop3TokenExchange: requested scope='${scopeParam}' (hop=${hopScopes.join(' ')}, subject=${subjectScopes.join(' ')})")
 
     def te = new Request()
     te.method = 'POST'
@@ -376,7 +373,7 @@ data:
                   "tokenEndpoint": "https://auth.ping-demos.com/as/token",
                   "clientId": "${env['PINGONE_TE_CLIENT_ID']}",
                   "clientSecret": "${env['PINGONE_TE_CLIENT_SECRET']}",
-                  "hopScopes": "skypath:mcp:flights"
+                  "hopScopes": "skypath:mcp:flights skypath:mcp:book_flight"
                 }
               }
             }
