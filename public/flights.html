@@ -279,13 +279,16 @@
       </div>
       <div class="agent-chat-log" id="agent-chat-log" aria-live="polite">
         <div class="agent-msg agent-msg-agent">
+          <span class="agent-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M21.5 15.2v-1.9l-8.1-4.9V3.1a1.4 1.4 0 0 0-2.8 0v5.3L2.5 13.3v1.9l8.1-2.5v5.2l-2.1 1.5v1.5l3.5-1 3.5 1v-1.5l-2.1-1.5v-5.2l8.1 2.5z"/></svg></span>
           <div class="agent-bubble agent-bubble-agent">Hi! I can search flights and book one for you — every booking goes through your PingOne approval first. Where would you like to go?</div>
         </div>
       </div>
       <form class="agent-chat-form" id="agent-chat-form">
         <label class="sr-only" for="agent-chat-input">Message the SkyPath agent</label>
         <input type="text" id="agent-chat-input" class="agent-chat-input" placeholder="Ask about flights…" autocomplete="off" maxlength="2000">
-        <button type="submit" class="btn btn-primary agent-chat-send" aria-label="Send">➤</button>
+        <button type="submit" class="btn btn-primary agent-chat-send" aria-label="Send">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="m13 6 6 6-6 6"/></svg>
+        </button>
       </form>
       <p class="agent-chat-footnote" id="agent-chat-footnote">Bookings the agent makes are <strong>always</strong> approved by you in PingOne first.</p>
     </div>

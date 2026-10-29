@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "design-system-font",
+        "value": "sfmono-regular",
+        "createdAt": "2026-10-29T18:35:42.559Z",
+        "reason": "Token inspector displays raw JWTs — monospace for data is its legitimate use (craft-floor sanctioned), pre-existing style, not part of the delight pass"
+      }
+    ]
+  }
+}
