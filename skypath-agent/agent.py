@@ -184,13 +184,13 @@ def _exchange_for_mcp_token(agent_token: str) -> str:
         f'{_EXCHANGE_CLIENT_ID}:{_EXCHANGE_CLIENT_SECRET}'.encode()
     ).decode()
 
-    # Scalar-aud model: this hop requests ONLY its own aud-driving scope
-    # (skypath:agent:gw). No relay of subject scopes — a cross-resource
-    # request makes PingOne mint aud as an ARRAY, eroding next-hop separation
-    # (the gateway token would be accepted by the MCP server directly,
-    # bypassing the gateway). The booking scope enters at TE3 (the gateway's
-    # exchange), PEL-clamped on the person's consent grant — the AS stays the
-    # only place a scope enters the chain.
+    # Scalar-aud, settled design: this hop requests ONLY its own aud-driving
+    # scope (skypath:agent:gw). The booking scope does NOT ride the chain —
+    # scope-through-OBO proved unworkable (cross-resource mints → array aud →
+    # hop-2 subject rejection + separation erosion). The gateway's P1AZ policy
+    # authors the book_flight 403 from its own evaluation (the person's
+    # consent fact), not from a token claim — the flow for Personal Agents
+    # (Impersonation). The AS (PEL) still clamps this mint to consented scopes.
     scope = _MCP_SCOPE
 
     payload: dict[str, str] = {
