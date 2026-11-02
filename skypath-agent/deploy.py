@@ -62,6 +62,13 @@ ENGINE_ENV = {
     # person's consented scopes (PEL) — the AS is the only place a scope
     # enters the chain, so the engine never decides scope.
     'MCP_SCOPE': 'skypath:agent:gw',
+    # The SUBJECT of hop 2 is a PingOne-minted ACCESS token (the BFF's
+    # agent_token) — typed access_token, same as hop 1's subject typing,
+    # which provably passes subject validation at this endpoint. The jwt
+    # typing triggers PingOne's jwt-subject validation path, which rejects
+    # the token ("Token does not match the provided token type"). The ACTOR
+    # stays jwt-typed (3rd-party exchange requirement).
+    'SUBJECT_TOKEN_TYPE': 'urn:ietf:params:oauth:token-type:access_token',
     'AGENT_MODEL': os.environ.get('AGENT_MODEL', 'gemini-2.5-flash'),
 }
 
