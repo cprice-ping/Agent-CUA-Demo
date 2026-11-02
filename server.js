@@ -165,6 +165,11 @@ async function exchangeForAgentToken(subjectToken, { bypassCache = false } = {})
   } catch { /* opaque */ }
   console.log('[Exchange] minted agent token scope:', mintedScope, '· typ:', mintedTyp,
     '· claims:', JSON.stringify(decodeJwtPayload(data.access_token)));
+  // The SUBJECT's act claim is the other half of the type-mismatch triage: if the
+  // person/consent token itself carries a broken act (e.g. DaVinci minting
+  // act={sub:"unknown"}), the Agent resource's passthrough copies it onto the agent
+  // token and hop-2's jwt-typed subject validation rejects the whole token.
+  console.log('[Exchange] TE1 subject claims:', JSON.stringify(decodeJwtPayload(subjectToken)));
   _agentTokenCache = {
     key: subjectToken,
     token: data.access_token,
