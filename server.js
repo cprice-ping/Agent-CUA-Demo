@@ -1576,6 +1576,7 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
     let buffer = '';
     let turnText = '';               // accumulated assistant text this turn
     let rawLines = '';               // accumulated raw NDJSON lines (HITL scan)
+    let toolCalled = false;          // a real tool call ran this turn (ADK functionCall event)
     const emittedInterrupts = new Set();
     // upstream.body is a web ReadableStream (undici fetch), not a Node
     // stream — consume it as an async iterable and use Readable.fromWeb to
@@ -1593,15 +1594,22 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
         const text = evt?.content?.parts?.map(p => p.text).filter(Boolean).join('') ?? '';
         if (text) turnText += text;
         rawLines += line + '\n';
+        // A real tool call marks the turn as tool-backed. The model can
+        // ROLE-PLAY the consent protocol from its instruction even when the
+        // MCP toolset is absent (e.g. exchange failure → no tools) — quoting
+        // consent_required / insufficient_scope in plain text and making the
+        // island render a consent card for a hallucinated failure. The
+        // text-marker fallbacks below only fire when a tool actually ran.
+        if (!toolCalled && line.includes('"functionCall"')) toolCalled = true;
         // Challenge detection: HITL approval (hitl_required JSON) or OAuth
         // consent (consent_required JSON, or Kong's insufficient_scope 403
         // body the agent may quote). Emit one interrupt per challenge.
         const challenge = findHitlChallenge(evt)
           ?? findConsentChallenge(evt)
           ?? detectInsufficientScope(evt)
-          ?? (turnText.includes('hitl_required') ? findHitlChallenge(turnText) : null)
-          ?? (turnText.includes('consent_required') ? findConsentChallenge(turnText) : null)
-          ?? (turnText.includes('insufficient_scope') ? detectInsufficientScope(turnText) : null);
+          ?? (toolCalled && turnText.includes('hitl_required') ? findHitlChallenge(turnText) : null)
+          ?? (toolCalled && turnText.includes('consent_required') ? findConsentChallenge(turnText) : null)
+          ?? (toolCalled && turnText.includes('insufficient_scope') ? detectInsufficientScope(turnText) : null);
         if (challenge) {
           const tid = challenge.transaction_id ?? challenge.transactionId ?? challenge.id ?? challenge.challengeKey;
           if (!emittedInterrupts.has(tid)) {
@@ -1620,9 +1628,9 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
       // contains them. Scan the full turn text and the raw event stream once
       // everything has arrived.
       if (!res.writableEnded && emittedInterrupts.size === 0) {
-        const late = findHitlChallenge(turnText) ?? findHitlChallenge(rawLines)
+        const late = toolCalled ? (findHitlChallenge(turnText) ?? findHitlChallenge(rawLines)
           ?? findConsentChallenge(turnText) ?? findConsentChallenge(rawLines)
-          ?? detectInsufficientScope(turnText) ?? detectInsufficientScope(rawLines);
+          ?? detectInsufficientScope(turnText) ?? detectInsufficientScope(rawLines)) : null;
         if (late) {
           const tid = late.transaction_id ?? late.transactionId ?? late.id ?? late.challengeKey;
           emittedInterrupts.add(tid);
