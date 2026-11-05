@@ -1611,6 +1611,15 @@ app.post('/api/agent/chat', requireApiAuth, async (req, res) => {
           ?? (toolCalled && turnText.includes('consent_required') ? findConsentChallenge(turnText) : null)
           ?? (toolCalled && turnText.includes('insufficient_scope') ? detectInsufficientScope(turnText) : null);
         if (challenge) {
+          // Which detector fired — tool-response event (real wire challenge) or
+          // the model's prose? Distinguishes a policy-authored 403 from a
+          // text-marker false positive when the AZ decisions show PERMIT.
+          const source = findHitlChallenge(evt) ? 'event:hitl'
+            : findConsentChallenge(evt) ? 'event:consent'
+            : detectInsufficientScope(evt) ? 'event:scope403'
+            : 'text-scan';
+          console.log('[Agent Chat] challenge fired:', source,
+            'tid:', String(challenge.transaction_id ?? challenge.transactionId ?? challenge.id ?? challenge.challengeKey ?? '?').slice(0, 40));
           const tid = challenge.transaction_id ?? challenge.transactionId ?? challenge.id ?? challenge.challengeKey;
           if (!emittedInterrupts.has(tid)) {
             emittedInterrupts.add(tid);
