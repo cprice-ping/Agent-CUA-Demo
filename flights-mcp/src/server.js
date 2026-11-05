@@ -263,8 +263,16 @@ async function checkBookingPolicy(identity, flight, personToken, toolName) {
     if (outcome === 'permit') {
       // The policy tags the booking shape in its statements payload
       // ({ booking: 'direct' | 'approval_required' }) — AutoPilot vs CoPilot.
+      // P1AZ may serialize the payload as a JSON-encoded STRING depending on
+      // how the statement is authored — accept both shapes.
       const statements = Array.isArray(decision.statements) ? decision.statements : [];
-      const payload = statements.map(s => s?.payload).find(p => p && typeof p === 'object');
+      const raw = statements.map(s => s?.payload).find(p => p && (typeof p === 'object' || typeof p === 'string'));
+      let payload = null;
+      if (typeof raw === 'string') {
+        try { payload = JSON.parse(raw); } catch { /* malformed payload — fall through */ }
+      } else {
+        payload = raw ?? null;
+      }
       const mode = payload?.booking === 'direct' ? 'direct' : 'approval_required';
       return { allowed: true, mode };
     }
