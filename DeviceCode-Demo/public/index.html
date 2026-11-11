@@ -25,7 +25,6 @@
     <main>
       <section class="intro">
         <div>
-          <p class="eyebrow">AGENT TOOL CONSOLE</p>
           <h1>Run tools.<br><em>See every check.</em></h1>
           <p class="lede">A focused console for exercising the tools your local MCP server exposes — with the identity checks in view.</p>
         </div>
@@ -40,7 +39,7 @@
         </aside>
 
         <section class="runner">
-          <div class="runner-header"><div><p class="eyebrow">COMMAND RUNNER</p><h2 id="runner-title">Greet</h2></div><span id="runner-index" class="runner-index">01 / 04</span></div>
+          <div class="runner-header"><div><h2 id="runner-title">Greet</h2></div><span id="runner-index" class="runner-index">01 / 04</span></div>
           <p id="runner-description" class="runner-description"></p>
           <form id="tool-form">
             <div id="form-fields" class="form-fields"></div>
@@ -51,7 +50,7 @@
       </section>
 
       <section class="database-panel" aria-label="PostgreSQL prompt console">
-        <div class="database-heading"><div><p class="eyebrow">POSTGRESQL / FERNDB</p><h2>Ask the database.</h2></div><span class="db-badge"><span class="status-dot"></span>CONNECTED</span></div>
+        <div class="database-heading"><div><h2>Ask the Ferndb database.</h2></div><span class="db-badge"><span class="status-dot"></span>CONNECTED</span></div>
         <p class="runner-description">Use a simple prompt to inspect your local sample data. Reads are mapped to safe, predefined queries.</p>
         <form id="database-form" class="database-form">
           <label for="database-prompt">DATABASE PROMPT</label>
@@ -62,7 +61,7 @@
       </section>
 
       <section class="data-actions" aria-label="PostgreSQL data actions">
-        <div class="database-heading"><div><p class="eyebrow">DATA ACTIONS</p><h2>Change the sample data.</h2></div><span class="write-badge">WRITE ACCESS</span></div>
+        <div class="database-heading"><div><h2>Change the sample data.</h2></div><span class="write-badge">WRITE ACCESS</span></div>
         <div class="action-grid">
           <form class="action-card" data-action="create_customer"><h3>Add customer</h3><p>Insert a new customer record.</p><input name="name" type="text" placeholder="Name" required><input name="email" type="email" placeholder="Email" required><button class="run-button" type="submit"><span>Create customer</span><span class="button-arrow">&#8594;</span></button></form>
           <form class="action-card" data-action="create_product"><h3>Add product</h3><p>Insert a product into inventory.</p><input name="name" type="text" placeholder="Product name" required><div class="split-fields"><input name="price" type="number" min="0" step="0.01" placeholder="Price" required><input name="stock" type="number" min="0" step="1" placeholder="Stock" required></div><button class="run-button" type="submit"><span>Create product</span><span class="button-arrow">&#8594;</span></button></form>
@@ -73,7 +72,7 @@
 
       <section class="agent-panel" aria-label="Agent identity demo">
         <div class="database-heading">
-          <div><p class="eyebrow">PINGONE AGENT IDENTITY</p><h2>Run a tool as the agent.</h2></div>
+          <div><h2>Run a tool as the agent.</h2></div>
           <span class="agent-badge"><span class="status-dot"></span>CLIENT CREDENTIALS</span>
         </div>
         <p class="runner-description">Requests a scoped access token for the agent from PingOne, decodes and verifies it server-side, then runs the tool only if the token checks out.</p>
@@ -90,7 +89,7 @@
         </div>
       </section>
 
-      <section class="activity"><div class="activity-title"><p class="eyebrow">ACTIVITY</p><span id="activity-count">0 runs</span></div><div id="activity-list" class="activity-list"><p class="empty-activity">Your recent tool calls will appear here.</p></div></section>
+      <section class="activity"><div class="activity-title"><h2>Activity</h2><span id="activity-count">0 runs</span></div><div id="activity-list" class="activity-list"><p class="empty-activity">Your recent tool calls will appear here.</p></div></section>
     </main>
     <footer><span>SKYPATH AGENT CONSOLE</span><span>Built for quick, observable experiments</span></footer>
   </div>

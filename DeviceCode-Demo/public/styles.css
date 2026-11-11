@@ -220,10 +220,10 @@ h3 { margin: 0; font-size: 1.05rem; font-weight: 700; }
 .tool-item:last-child { border-bottom: 1px solid var(--gray-200); }
 .tool-item:hover, .tool-item.active { color: var(--gray-800); background: var(--sky-light); }
 .tool-item.active { box-shadow: inset 3px 0 0 var(--sky); }
-.tool-number { display: block; margin-bottom: 6px; color: var(--navy); font-size: .68rem; font-weight: 700; letter-spacing: .08em; }
+.tool-number { display: block; margin-bottom: 6px; color: var(--navy); font-size: .72rem; font-weight: 700; letter-spacing: .08em; }
 .tool-name { display: block; font-size: .95rem; font-weight: 700; color: var(--gray-800); }
 .tool-description { display: block; margin-top: 4px; color: var(--gray-600); font-size: .78rem; line-height: 1.45; }
-.rail-footer { display: flex; gap: 9px; align-items: center; margin-top: auto; padding: 14px 22px 0; color: var(--gray-600); font-size: .68rem; font-weight: 600; }
+.rail-footer { display: flex; gap: 9px; align-items: center; margin-top: auto; padding: 14px 22px 0; color: var(--gray-600); font-size: .72rem; font-weight: 600; }
 .pulse-ring { width: 7px; height: 7px; border: 2px solid var(--sky); border-radius: 50%; }
 
 .runner { padding: 28px 34px 26px; }
@@ -233,7 +233,7 @@ h3 { margin: 0; font-size: 1.05rem; font-weight: 700; }
 .runner-description { color: var(--gray-600); font-size: .88rem; line-height: 1.55; }
 .form-fields { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin: 22px 0 18px; min-height: 70px; align-content: start; }
 .field { display: flex; flex-direction: column; gap: 7px; }
-.field label { color: var(--gray-600); font-size: .68rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.field label { color: var(--gray-600); font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .field input, .prompt-row input, .agent-controls select, .agent-tool-fields input {
   width: 100%;
   border: 1px solid var(--gray-200);
@@ -313,7 +313,7 @@ pre {
 
 /* ── Database panel ──────────────────────────────────────────────────────── */
 .database-form { margin-top: 20px; }
-.database-form > label { display: block; margin-bottom: 8px; color: var(--gray-600); font-size: .68rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.database-form > label { display: block; margin-bottom: 8px; color: var(--gray-600); font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .prompt-row { display: flex; gap: 10px; }
 .prompt-row input { flex: 1; min-width: 0; }
 .prompt-row .run-button { flex: 0 0 auto; }
