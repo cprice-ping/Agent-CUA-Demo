@@ -197,25 +197,33 @@ async function getWorkerToken() {
   return workerTokenCache.token;
 }
 
-// Booking decision. Returns { allowed: true, mode } where mode is
-// 'direct' | 'approval_required' — read from the policy's statements payload
-// ({ booking: ... }). Every PERMIT without a payload defaults to
-// approval_required: safe and CoPilot-correct (AutoPilot just gets an extra
-// approval until the policy emits the payload).
-async function checkBookingPolicy(identity, flight, personToken, toolName) {
+// Tool authorization. EVERY tool call goes through the policy decision point —
+// the gateway (AAM) admits the call at the edge, the PDP authorizes the actual
+// tool invocation with full context (person, tool name, and — for booking —
+// the transaction details). Returns { allowed: true, mode? } or
+// { allowed: false, reason }: mode is only meaningful for book_flight
+// ('direct' | 'approval_required', from the policy's statements payload
+// ({ booking: ... })). Every PERMIT without a payload defaults to
+// approval_required for booking: safe and CoPilot-correct. DENY → the tool
+// surfaces the policy's reason to the agent. Fail-closed on any PDP problem.
+async function checkToolPolicy(identity, personToken, toolName, flight = null) {
   if (process.env.PREFS_DEV_ALLOW_ALL === 'true') {
     // Dev bypass mirrors an unconfigured policy: PERMIT with the fallback
     // mode. PREFS_DEV_MODE=direct flips it to exercise AutoPilot locally.
     return { allowed: true, mode: process.env.PREFS_DEV_MODE === 'direct' ? 'direct' : 'approval_required' };
   }
   if (!PDP_URL || !PINGONE_WORKER_ID || !PINGONE_WORKER_SECRET) {
-    return { allowed: false, reason: 'The policy decision point is not configured for this server — booking is disabled (fail-closed).' };
+    return { allowed: false, reason: 'The policy decision point is not configured for this server — tool calls are disabled (fail-closed).' };
   }
   try {
     const token = await getWorkerToken();
-    const payload = {
-      parameters: {
-        'Request.Token': JSON.stringify(decodeJwt(personToken)),
+    const parameters = {
+      'Request.Token': JSON.stringify(decodeJwt(personToken)),
+      // Which MCP tool the agent invoked — lets the policy branch per tool
+      // (e.g. read-only free, book_flight gated) without token-shape
+      // heuristics.
+      'Request.ToolName': toolName,
+      ...(flight && {
         'Request.Booking': JSON.stringify({
           flightId: flight.id,
           flightNumber: flight.flightNumber,
@@ -226,11 +234,10 @@ async function checkBookingPolicy(identity, flight, personToken, toolName) {
           totalPrice: flight.totalPrice,
           passengers: flight.passengers,
         }),
-        // Which MCP tool the agent invoked — lets the policy branch per tool
-        // (e.g. search_flights free, book_flight gated) without token-shape
-        // heuristics.
-        'Request.ToolName': toolName,
-      },
+      }),
+    };
+    const payload = {
+      parameters,
       userContext: {
         // environment.id is optional per the decision-request doc, but P1AZ's
         // user resolution needs the right environment — omitting it risks the
@@ -253,7 +260,7 @@ async function checkBookingPolicy(identity, flight, personToken, toolName) {
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       console.warn('[PDP] response:', res.status, body.slice(0, 500));
-      return { allowed: false, reason: `The policy decision point returned ${res.status} — booking is disabled until it recovers (fail-closed).` };
+      return { allowed: false, reason: `The policy decision point returned ${res.status} — tool calls are disabled until it recovers (fail-closed).` };
     }
     const decision = await res.json();
     console.log('[PDP] response:', JSON.stringify(decision, null, 2));
@@ -263,22 +270,23 @@ async function checkBookingPolicy(identity, flight, personToken, toolName) {
     if (outcome === 'permit') {
       // The policy tags the booking shape in its statements payload
       // ({ booking: 'direct' | 'approval_required' }) — AutoPilot vs CoPilot.
+      // Read-only tools don't get a payload; the mode is ignored for them.
       // P1AZ may serialize the payload as a JSON-encoded STRING depending on
       // how the statement is authored — accept both shapes.
       const statements = Array.isArray(decision.statements) ? decision.statements : [];
       const raw = statements.map(s => s?.payload).find(p => p && (typeof p === 'object' || typeof p === 'string'));
-      let payload = null;
+      let stmtPayload = null;
       if (typeof raw === 'string') {
-        try { payload = JSON.parse(raw); } catch { /* malformed payload — fall through */ }
+        try { stmtPayload = JSON.parse(raw); } catch { /* malformed payload — fall through */ }
       } else {
-        payload = raw ?? null;
+        stmtPayload = raw ?? null;
       }
-      const mode = payload?.booking === 'direct' ? 'direct' : 'approval_required';
+      const mode = stmtPayload?.booking === 'direct' ? 'direct' : 'approval_required';
       return { allowed: true, mode };
     }
-    return { allowed: false, reason: decision.reason ?? decision.message ?? `The person's policy denied this booking (${outcome || 'no decision'}).` };
+    return { allowed: false, reason: decision.reason ?? decision.message ?? `The person's policy denied this tool call (${outcome || 'no decision'}).` };
   } catch (err) {
-    return { allowed: false, reason: `The policy decision point is unreachable (${err.message}) — booking is disabled (fail-closed).` };
+    return { allowed: false, reason: `The policy decision point is unreachable (${err.message}) — tool calls are disabled (fail-closed).` };
   }
 }
 
@@ -316,6 +324,10 @@ function buildServer() {
     description: 'Get the current date and time (UTC and demo-local). Call this whenever the person uses relative dates like "tomorrow", "next week", or "this weekend" — resolve them against this before searching. Dates are YYYY-MM-DD.',
     inputSchema: {},
   }, async () => {
+    const identity = currentIdentity();
+    if (!identity) return toolError('identity context missing');
+    const policy = await checkToolPolicy(identity, currentToken(), 'get_current_time');
+    if (!policy.allowed) return toolError(policy.reason);
     const now = new Date();
     const payload = {
       iso_now: now.toISOString(),
@@ -335,6 +347,10 @@ function buildServer() {
   description: 'List airports SkyPath serves (code, city, name). Use this to resolve city names to codes.',
   inputSchema: {},
 }, async () => {
+  const identity = currentIdentity();
+  if (!identity) return toolError('identity context missing');
+  const policy = await checkToolPolicy(identity, currentToken(), 'list_airports');
+  if (!policy.allowed) return toolError(policy.reason);
   const { ok, data } = await api('/api/airports');
   return ok
     ? { content: [{ type: 'text', text: JSON.stringify(data) }] }
@@ -352,6 +368,10 @@ mcp.registerTool('search_flights', {
     max_price: z.number().optional().describe('Optional maximum total price filter'),
   },
 }, async ({ origin, destination, date, passengers, max_price }) => {
+  const identity = currentIdentity();
+  if (!identity) return toolError('identity context missing');
+  const policy = await checkToolPolicy(identity, currentToken(), 'search_flights');
+  if (!policy.allowed) return toolError(policy.reason);
   const { ok, status, data } = await api('/api/search', {
     method: 'POST',
     body: JSON.stringify({ from: origin, to: destination, date, passengers: passengers ?? 1, maxPrice: max_price }),
@@ -371,6 +391,10 @@ mcp.registerTool('get_flight', {
     passengers: z.number().int().min(1).max(4).optional().describe('Passenger count used in the search (default 1)'),
   },
 }, async ({ flight_id, origin, destination, date, passengers }) => {
+  const identity = currentIdentity();
+  if (!identity) return toolError('identity context missing');
+  const policy = await checkToolPolicy(identity, currentToken(), 'get_flight');
+  if (!policy.allowed) return toolError(policy.reason);
   const qs = new URLSearchParams({ from: origin, to: destination, date, passengers: String(passengers ?? 1) });
   const { ok, status, data } = await api(`/api/flights/${encodeURIComponent(flight_id)}?${qs}`);
   if (!ok) return toolError(data.error ?? `lookup failed (${status})`);
@@ -400,6 +424,8 @@ mcp.registerTool('book_flight', {
 
   // Confirm-path (retry after approval)
   if (transaction_id) {
+    const policy = await checkToolPolicy(identity, currentToken(), 'book_flight');
+    if (!policy.allowed) return toolError(policy.reason);
     const conf = await api(`/api/bookings/${encodeURIComponent(transaction_id)}/confirm`, { method: 'POST' });
     if (!conf.ok) {
       if (conf.status === 428) return toolError('The person has not approved this booking yet. Ask them to complete the approval in PingOne first.');
@@ -413,7 +439,7 @@ mcp.registerTool('book_flight', {
   // PERMIT + booking:'direct' (AutoPilot) → confirmed in one call.
   // PERMIT + booking:'approval_required' (CoPilot, or a PERMIT with no
   // payload) → pending + HITL challenge.
-  const policy = await checkBookingPolicy(identity, flight, currentToken(), 'book_flight');
+  const policy = await checkToolPolicy(identity, currentToken(), 'book_flight', flight);
   if (!policy.allowed) return toolError(`Booking refused by the person's agent preferences: ${policy.reason}`);
 
   const direct = policy.mode === 'direct';
