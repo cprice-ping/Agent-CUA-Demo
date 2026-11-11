@@ -21,6 +21,16 @@
 .device-section h2 { margin-bottom: 12px; }
 .device-section .device-heading h2 { margin-bottom: 0; }
 
+/* The living-room scene grounds the demo: the physical device being authorized. */
+.device-scene {
+  margin: 18px 0 4px;
+  border: 1px solid var(--gray-200);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+.device-scene img { width: 100%; height: auto; max-height: 340px; object-fit: cover; }
+
 .device-link { color: var(--accent-dark); font-weight: 600; overflow-wrap: anywhere; line-height: 1.7; }
 .device-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 

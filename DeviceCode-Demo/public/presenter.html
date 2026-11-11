@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#1B3A6B">
+  <title>Device Authorization | SkyPath Presenter</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/presenter.css">
+</head>
+<body class="presenter-page">
+  <header class="presenter-topbar">
+    <a class="brand" href="/">
+      <span class="logo-plane">✈</span>
+      <span>SkyPath <strong>SDR Enablement</strong></span>
+    </a>
+    <nav aria-label="Presentation actions">
+      <a href="/device.html" target="_blank" rel="noopener noreferrer">Open device demo &#8599;</a>
+      <button id="print" class="ghost-button" type="button">Print talk track</button>
+    </nav>
+  </header>
+  <main class="presenter-main">
+    <div class="presenter-title">
+      <div><h1>Device Authorization</h1></div>
+      <div class="scenario-tabs" role="tablist" aria-label="Audience scenario">
+        <button id="ciam-tab" type="button" role="tab" aria-selected="true" aria-controls="scenario-panel" tabindex="0" data-scenario="ciam">CIAM customers</button>
+        <button id="workforce-tab" type="button" role="tab" aria-selected="false" aria-controls="scenario-panel" tabindex="-1" data-scenario="workforce">Workforce employees</button>
+      </div>
+    </div>
+    <section id="scenario-panel" role="tabpanel" aria-labelledby="ciam-tab" tabindex="0" class="scenario-band">
+      <div><h2 id="scenario-title"></h2><p id="scenario-summary"></p></div>
+      <p class="session-meta">6 stages <span aria-hidden="true">/</span> approximately 5 minutes</p>
+    </section>
+    <nav class="chapter-nav" aria-label="Demo stages"><ol id="chapters"></ol></nav>
+    <div class="presenter-workspace">
+      <section class="talk-track" aria-labelledby="step-title">
+        <div class="step-heading"><span id="step-number" class="step-number"></span><span id="step-time"></span></div>
+        <h2 id="step-title" tabindex="-1"></h2>
+        <div class="script-block"><h3>Say</h3><blockquote id="say"></blockquote></div>
+        <div class="script-block"><h3>Show</h3><ul id="show"></ul></div>
+        <div class="script-block question-block"><h3>Ask the prospect</h3><p id="ask"></p></div>
+        <details class="coach-notes"><summary>Presenter notes</summary><p id="note"></p></details>
+        <div class="step-controls">
+          <button id="previous" class="ghost-button" type="button">&#8592; Previous</button>
+          <span id="position" role="status" aria-live="polite"></span>
+          <button id="next" class="run-button" type="button">Next stage &#8594;</button>
+        </div>
+      </section>
+      <section class="live-workspace" aria-labelledby="live-title">
+        <div class="live-heading"><h2 id="live-title">Live device</h2><span class="live-label">REAL PINGONE ENVIRONMENT</span></div>
+        <iframe src="/device.html" title="Live PingOne device authorization demo" referrerpolicy="same-origin"></iframe>
+        <p class="live-note">Demo identity: a test customer in the configured tenant. Employee federation and workforce policies require separate configuration.</p>
+      </section>
+    </div>
+    <section class="print-script" id="print-script" aria-label="Complete printable talk track"></section>
+    <section class="field-guide" aria-labelledby="field-guide-title">
+      <h2 id="field-guide-title">Qualify the opportunity</h2>
+      <div class="guide-columns">
+        <section><h3>Signals to listen for</h3><ul id="signals"></ul></section>
+        <section><h3>Capture for your AE / SE</h3><ul><li>Device or CLI, input constraints, and browser availability.</li><li>Customer or employee identity source and application owner.</li><li>Target APIs, required scopes, and session expectations.</li><li>MFA, shared-device sign-out, token storage, and revocation requirements.</li></ul></section>
+        <section><h3>Keep the claim precise</h3><ul><li>No password entry on the original device; authentication still happens on the other device.</li><li>Not device enrollment, device compliance, or a replacement for normal browser SSO.</li><li>MFA and access controls depend on configured policy. A QR code alone is not phishing protection.</li></ul></section>
+      </div>
+    </section>
+  </main>
+  <script src="/presenter.js" type="module"></script>
+</body>
+</html>
