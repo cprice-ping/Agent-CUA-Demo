@@ -14,6 +14,15 @@
         "value": "sf mono",
         "createdAt": "2026-11-11T20:00:05.105Z",
         "reason": "Monospace is used only for code/data output (tool results, token claims, trace values) — SF Mono as the leading ui-monospace fallback is data typography, not brand display; same sanctioned exception as the parent app's token inspector"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "DeviceCode-Demo/public/index.html"
+        ],
+        "createdAt": "2026-11-11T21:56:58.908Z",
+        "reason": "The sole remaining finding is the h1 emphasis (See every check): sky #3B82F6 on gray-50 at 2.4rem/weight-800 — WCAG AA large-text requires 3.0:1, this pairing measures 3.5:1; the detector applies the 4.5 body rule to display type"
       }
     ]
   }
