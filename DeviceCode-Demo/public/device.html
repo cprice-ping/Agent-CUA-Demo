@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#1B3A6B">
+  <title>SkyPath Airlines – Device Authorization</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/device.css">
+</head>
+<body class="device-page">
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="logo-plane">✈</span>
+        <span>SkyPath <strong>Device Authorization</strong></span>
+      </a>
+      <span class="connection"><span class="status-dot"></span>PingOne US</span>
+    </header>
+    <main>
+      <div class="device-heading"><h1>Device authorization</h1><span class="agent-badge">LIVE TENANT</span></div>
+      <section class="device-section" aria-labelledby="application-heading">
+        <h2 id="application-heading">Application</h2>
+        <dl class="trace-kv">
+          <dt>Environment</dt><dd id="environment">Loading...</dd>
+          <dt>Client ID</dt><dd id="client-id"></dd>
+          <dt>Scope</dt><dd id="scope"></dd>
+        </dl>
+        <a class="device-link" href="https://console.pingone.com/" target="_blank" rel="noopener noreferrer">PingOne admin console &#8599;</a>
+      </section>
+      <section class="device-section" aria-labelledby="device-heading">
+        <div class="device-heading"><h2 id="device-heading">Living room device</h2><span id="status" role="status">Connecting...</span></div>
+        <div class="agent-buttons">
+          <button id="start" class="run-button" type="button" disabled>Start authorization</button>
+          <button id="stop" class="ghost-button" type="button" disabled>Stop polling</button>
+        </div>
+        <div id="verification" hidden>
+          <div class="verification-layout">
+            <dl class="verification-fields">
+              <dt>Verification URL</dt><dd><a id="verification-url" class="device-link" target="_blank" rel="noopener noreferrer"></a></dd>
+              <dt>User code</dt><dd><output id="user-code"></output></dd>
+              <dt>Expires in</dt><dd><output id="expiry"></output></dd>
+            </dl>
+            <figure id="verification-qr" hidden>
+              <img id="qr-image" width="256" height="256" alt="QR code for SkyPath customer verification" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+              <figcaption>Customer verification</figcaption>
+            </figure>
+          </div>
+          <a id="approve-link" class="device-link" target="_blank" rel="noopener noreferrer">Customer verification &#8599;</a>
+        </div>
+        <p id="error" class="error-message" role="alert"></p>
+        <div id="tokens" hidden>
+          <h3>Tokens received from PingOne</h3>
+          <dl id="token-summary" class="trace-kv"></dl>
+          <div id="token-details"></div>
+        </div>
+      </section>
+      <section class="device-section" aria-labelledby="polling-heading">
+        <h2 id="polling-heading">Polling activity</h2>
+        <ol id="poll-log" aria-live="polite"></ol>
+      </section>
+    </main>
+    <footer><span>SKYPATH AIRLINES</span><span>Device authorization demo</span></footer>
+  </div>
+  <script src="/device.js" type="module"></script>
+</body>
+</html>

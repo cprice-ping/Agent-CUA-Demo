@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#1B3A6B">
+  <title>SkyPath Airlines – Agent Tool Console</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="SkyPath Agent Tool Console home">
+        <span class="logo-plane">✈</span>
+        <span>SkyPath <strong>Agent Console</strong></span>
+      </a>
+      <div class="connection">
+        <a class="brand" href="/device.html">Device authorization</a>
+        <span class="status-dot"></span>
+        <span>Running locally</span>
+        <code>127.0.0.1:3001</code>
+      </div>
+    </header>
+
+    <main>
+      <section class="intro">
+        <div>
+          <p class="eyebrow">AGENT TOOL CONSOLE</p>
+          <h1>Run tools.<br><em>See every check.</em></h1>
+          <p class="lede">A focused console for exercising the tools your local MCP server exposes — with the identity checks in view.</p>
+        </div>
+        <div class="intro-note"><span class="note-line"></span><p>Four tools<br>ready to run</p></div>
+      </section>
+
+      <section class="workspace" aria-label="MCP tool console">
+        <aside class="tool-rail">
+          <div class="rail-heading"><span>AVAILABLE TOOLS</span><span id="tool-count">04</span></div>
+          <div id="tool-list" class="tool-list"></div>
+          <div class="rail-footer"><span class="pulse-ring"></span><span>stdio + local HTTP bridge</span></div>
+        </aside>
+
+        <section class="runner">
+          <div class="runner-header"><div><p class="eyebrow">COMMAND RUNNER</p><h2 id="runner-title">Greet</h2></div><span id="runner-index" class="runner-index">01 / 04</span></div>
+          <p id="runner-description" class="runner-description"></p>
+          <form id="tool-form">
+            <div id="form-fields" class="form-fields"></div>
+            <button class="run-button" type="submit"><span>Run tool</span><span class="button-arrow">&#8594;</span></button>
+          </form>
+          <div class="result-wrap"><div class="result-label"><span>OUTPUT</span><span id="result-status">Waiting for input</span></div><pre id="result">Select a tool and run it to see the result.</pre></div>
+        </section>
+      </section>
+
+      <section class="database-panel" aria-label="PostgreSQL prompt console">
+        <div class="database-heading"><div><p class="eyebrow">POSTGRESQL / FERNDB</p><h2>Ask the database.</h2></div><span class="db-badge"><span class="status-dot"></span>CONNECTED</span></div>
+        <p class="runner-description">Use a simple prompt to inspect your local sample data. Reads are mapped to safe, predefined queries.</p>
+        <form id="database-form" class="database-form">
+          <label for="database-prompt">DATABASE PROMPT</label>
+          <div class="prompt-row"><input id="database-prompt" type="text" placeholder="e.g. show all customers" autocomplete="off" required><button class="run-button" type="submit"><span>Query database</span><span class="button-arrow">&#8594;</span></button></div>
+        </form>
+        <div class="prompt-examples"><button type="button" data-prompt="show all customers">show all customers</button><button type="button" data-prompt="list products and stock">list products and stock</button><button type="button" data-prompt="show recent orders">show recent orders</button></div>
+        <div class="table-wrap"><div class="result-label"><span id="database-result-title">RESULTS</span><span id="database-status">Waiting for prompt</span></div><div id="database-results" class="database-results"><p class="empty-activity">Your database results will appear here.</p></div></div>
+      </section>
+
+      <section class="data-actions" aria-label="PostgreSQL data actions">
+        <div class="database-heading"><div><p class="eyebrow">DATA ACTIONS</p><h2>Change the sample data.</h2></div><span class="write-badge">WRITE ACCESS</span></div>
+        <div class="action-grid">
+          <form class="action-card" data-action="create_customer"><h3>Add customer</h3><p>Insert a new customer record.</p><input name="name" type="text" placeholder="Name" required><input name="email" type="email" placeholder="Email" required><button class="run-button" type="submit"><span>Create customer</span><span class="button-arrow">&#8594;</span></button></form>
+          <form class="action-card" data-action="create_product"><h3>Add product</h3><p>Insert a product into inventory.</p><input name="name" type="text" placeholder="Product name" required><div class="split-fields"><input name="price" type="number" min="0" step="0.01" placeholder="Price" required><input name="stock" type="number" min="0" step="1" placeholder="Stock" required></div><button class="run-button" type="submit"><span>Create product</span><span class="button-arrow">&#8594;</span></button></form>
+          <form class="action-card danger-card" data-action="delete"><h3>Delete row</h3><p>Remove one record by table and ID.</p><div class="split-fields"><select name="table"><option value="customers">Customers</option><option value="products">Products</option><option value="orders">Orders</option></select><input name="id" type="number" min="1" step="1" placeholder="Row ID" required></div><button class="delete-button" type="submit"><span>Delete record</span><span class="button-arrow">&#8594;</span></button></form>
+        </div>
+        <div id="action-status" class="action-status" aria-live="polite">No changes made yet.</div>
+      </section>
+
+      <section class="agent-panel" aria-label="Agent identity demo">
+        <div class="database-heading">
+          <div><p class="eyebrow">PINGONE AGENT IDENTITY</p><h2>Run a tool as the agent.</h2></div>
+          <span class="agent-badge"><span class="status-dot"></span>CLIENT CREDENTIALS</span>
+        </div>
+        <p class="runner-description">Requests a scoped access token for the agent from PingOne, decodes and verifies it server-side, then runs the tool only if the token checks out.</p>
+        <div class="agent-controls">
+          <select id="agent-tool-select"></select>
+          <div id="agent-tool-fields" class="agent-tool-fields"></div>
+          <div class="agent-buttons">
+            <button id="agent-run" class="run-button" type="button"><span>Run as agent</span><span class="button-arrow">&#8594;</span></button>
+            <button id="agent-run-unauthorized" class="ghost-button" type="button"><span>Try without a token</span></button>
+          </div>
+        </div>
+        <div id="agent-trace" class="agent-trace">
+          <p class="empty-activity">Run a tool above to see the token request, decoded claims, verification, and result.</p>
+        </div>
+      </section>
+
+      <section class="activity"><div class="activity-title"><p class="eyebrow">ACTIVITY</p><span id="activity-count">0 runs</span></div><div id="activity-list" class="activity-list"><p class="empty-activity">Your recent tool calls will appear here.</p></div></section>
+    </main>
+    <footer><span>SKYPATH AGENT CONSOLE</span><span>Built for quick, observable experiments</span></footer>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
