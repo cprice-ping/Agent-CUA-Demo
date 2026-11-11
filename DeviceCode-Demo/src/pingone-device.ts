@@ -42,12 +42,15 @@ export class PingOneDevice {
     // runs the PingOne sign-on policy. The DaVinci device experience lives at
     // /device/{devicePathId} — the client id works as the path id — so the
     // person's approval runs the configured DV flow, not P1 SOP. Build it from
-    // the issuer host (strip the /as path) + client id + user code, and keep
-    // the AS-returned URL only as the validation fallback.
+    // the issuer host (strip the /as path) + the device path id + user code,
+    // and keep the AS-returned URL only as the validation fallback. The path
+    // id selects the DaVinci device flow — the client id happens to work, but
+    // the named path ("skypath-device") is the stable, intentional selector.
     const issuerUrl = new URL(config.issuer);
     const hostRoot = `${issuerUrl.protocol}//${issuerUrl.host}`;
     const userCode = payload.user_code as string;
-    const verificationUri = `${hostRoot}/device/${config.client_id}?user_code=${encodeURIComponent(userCode)}`;
+    const devicePathId = process.env.PINGONE_DEVICE_PATH_ID ?? "skypath-device";
+    const verificationUri = `${hostRoot}/device/${encodeURIComponent(devicePathId)}?user_code=${encodeURIComponent(userCode)}`;
     const fallbackUri = payload.verification_uri_complete ?? payload.verification_uri;
     if (!URL.canParse(fallbackUri) || new URL(fallbackUri).protocol !== "https:") {
       throw new PingOneDeviceError(502, "invalid_provider_response");
