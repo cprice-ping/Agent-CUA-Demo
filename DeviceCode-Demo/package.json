@@ -1,0 +1,28 @@
+{
+  "name": "local-basic-mcp-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "web": "node dist/web-server.js",
+    "web:dev": "tsx src/web-server.ts",
+    "agent:call": "tsx src/agent-client.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "latest",
+    "jose": "^6.2.12",
+    "pg": "^8.23.0",
+    "qrcode": "^1.5.4",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
+    "tsx": "latest",
+    "typescript": "latest"
+  }
+}
