@@ -8,10 +8,12 @@ ship a real airline product.
 ## What's in here
 
 ```
-server.js                   BFF (Node/Express) — OIDC sign-in, booking OIDC
-                            with RFC 9101 request object, prefs approval
+server.js                   BFF (Node/Express) — OIDC sign-in (DaVinci,
+                            stateless PKCE-sealed state), booking OIDC with
+                            RFC 9101 request object, prefs approval
                             transaction, RFC 8693 TE1, AG-UI SSE bridge to
-                            the agent
+                            the agent, p1:read:user / p1:update:user on
+                            the person record
 public/                     SkyPath frontend (flights.html, agent-chat.js)
 flights-api/                In-cluster flight truth + booking records
 flights-mcp/                MCP front door for the flights tools + PDP gate
@@ -28,8 +30,28 @@ PRODUCT.md / DESIGN.md      Impeccable source documents (product truth
 
 ## The architecture story
 
-A traveler signs into SkyPath through PingOne (OIDC + PKCE). When they ask
-the embedded agent to book a flight, five things chain together:
+Two distinct paths meet on the same PingOne environment:
+
+### A. CUA — the person-books-for-themselves path
+
+The traveler signs in via **DaVinci** and books directly through the app
+(no agent). PingOne Protect scores the session; booking confirmation runs
+a **second OIDC transaction** (separate booking client) whose **RFC 9101
+request object** carries the flight context and the person's on-behalf-of
+token evidence. The App policy set in **PingOne Authorize** (CUA/DV —
+facts + flows) evaluates the decision. A new account is created inline
+during sign-in when the person doesn't have one yet (dv registration
+flow), and the **sign-in transaction is stateless** — PKCE verifier +
+redirect URI are AES-256-GCM-sealed into the `state` param (commit
+735b746) so the dv-callback works without a session cookie.
+
+This path never touches PingGateway, the MCP server, or Vertex — the
+person IS the principal; the fetch is direct.
+
+### B. Delegation — the embedded Digital Assistant
+
+When the traveler asks the embedded agent to book a flight, the chain
+changes five-fold:
 
 1. **BFF (hop 1, RFC 8693)** exchanges the person's consent-granted access
    token for an `aud=skypath-agent` token and hands it to the engine's
@@ -45,13 +67,14 @@ the embedded agent to book a flight, five things chain together:
    `statements` payload carries the booking mode (`direct` for AutoPilot,
    `approval_required` for CoPilot).
 5. **Consent loop:** the gateway's P1AZ policy denies `book_flight` when
-   the consent fact is absent; `McpDenyTranslator` turns the 403 into a
-   JSON-RPC `-32002` the agent can read. The BFF opens the consent popup,
-   the person grants, and the retry succeeds — **no scope return, no
-   token-relay: the policy flips on the consent fact**.
+   the booking permission is absent; `McpDenyTranslator` turns the 403
+   into a JSON-RPC `-32002` the agent can read. The BFF opens the consent
+   popup, the person grants, and the retry succeeds — **no scope return,
+   no token-relay: the policy flips on the grant fact**.
 
 The MCP spec does not cover 1st-party Digital Assistants. The 403 is
-explicitly a policy-authored convention layered above the spec.
+explicitly a policy-authored convention layered above the spec — told as
+**Personal Agents (Impersonation)** vs **Digital Assistants (Delegation)**.
 
 ## Run the SkyPath app locally
 
@@ -99,6 +122,46 @@ See its `README.md` for details — including the **py3.12 not 3.14** rule
 "failed to start") and the `AdkApp` wrapper requirement on `--update`
 (passing without `agent_engine=app` strips the `async_stream_query`
 class method).
+
+## Agent preferences — enforced by Ping config, not code
+
+The traveler controls what the embedded agent may do on their behalf, and
+those preferences are **enforced by policy, not by the app**. This is the
+demo's central claim about agentic governance and is worth calling out
+explicitly:
+
+- **Where they live:** the user's PingOne record, custom JSON attribute
+  `agentPreferences`, shape `[{ skypath: { "agent-allowed", "booking-options",
+  "notify", "range-min", "range-max" } }]`.
+- **Values mirror a MyAccount-style form:**
+  - `agent-allowed` — boolean. When false, the agent can't act.
+  - `booking-options` — `Direct | Economy | Business` (sub-set).
+  - `notify` — `CoPilot | AutoPilot | ReadOnly` (drives whether booking is
+    `approval_required` or `direct`, and whether search is allowed).
+  - `range-min` / `range-max` — fare band the agent may book within.
+- **Reads** go through the sign-in access token's `p1:read:user` scope.
+- **Writes never happen silently.** Every save runs a separate PingOne
+  approval transaction (`purpose: 'agent-preferences'` in the RFC 9101
+  request object). Only after the person approves does the BFF PATCH the
+  record with `p1:update:user`. An agent session cannot elevate its own
+  privileges — the UI is just the form.
+
+The policies that *use* these attributes live in **PingOne, not this repo**:
+
+- The **App (CUA/DV) policy set** in PingOne Authorize reads
+  `agentPreferences.notify` and the booking fact from the request object.
+- The **Gateway (AAM) policy set** (PingGateway sideband) reads
+  `agent-allowed` and the consent grant for `skypath:mcp:book_flight`.
+- The **Server (PDP) policy set** (flights-mcp's per-tool decision)
+  compares the requested flight against `booking-options` and
+  `range-min/max`, and maps `notify` to the booking-mode statement the
+  server reads.
+
+If you fork, you author these rules in the PingOne admin console. The BFF
+comment block at `server.js:755` and the `checkToolPolicy` function in
+`flights-mcp/src/server.js` document the exact payload shapes each policy
+expects. The UI form on `flights.html` (`Agent Preferences` button) writes
+only through the approval transaction.
 
 ## Visual system
 
